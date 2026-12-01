@@ -1,0 +1,15 @@
+# 临时诊断用：验证 CI runner 是否可用（ubuntu 与 macOS 对照），确认后可删除
+name: CI 诊断
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "ubuntu ok"
+  test-macos:
+    runs-on: macos-14
+    steps:
+      - run: echo "macos ok"
