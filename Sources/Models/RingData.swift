@@ -1,0 +1,100 @@
+import Foundation
+
+// MARK: - 同步数据模型
+
+/// 单日心率：5 分钟栅格，288 槽（24h × 60 / 5min），0 = 无数据
+struct DayHeartRateData {
+    var dayOffset: Int
+    var intervalMinutes: Int
+    var slots: [Int]
+}
+
+/// 单日 HRV：288 槽，单位毫秒，0 = 无数据
+struct DayHRVData {
+    var dayOffset: Int
+    var slots: [Int]
+}
+
+/// 睡眠 15 分钟段原始数据（opcode 68 路径 A，对应 BleSleepDetails）
+struct SleepSegmentData {
+    /// 段号 0..95（当天 00:00 起每 15 分钟一段）
+    var timeIndex: Int
+    /// qualities[1]：1=入睡起点段 2=醒来终点段 3/4/5=中间段 6=补充段（语义见规格 §7 待验证）
+    var kind: Int
+    /// qualities[2]：该段内有效睡眠时长（分钟）
+    var durationMin: Int
+    /// qualities[3]：<=50 深睡、==128 清醒、其余浅睡（语义见规格 §7 待验证）
+    var quality: Int
+}
+
+/// 睡眠分期
+enum SleepStage {
+    case deep
+    case light
+    case awake
+    case unspecified
+}
+
+/// 合并后的连续睡眠块
+struct SleepBlock {
+    var start: Date
+    var end: Date
+    var stage: SleepStage
+
+    var duration: TimeInterval { end.timeIntervalSince(start) }
+}
+
+/// 单日汇总：写 HealthKit / 上传 Intervals.icu 的输入
+struct DaySummary {
+    var dayOffset: Int
+    /// 本地 0 点
+    var dayStart: Date
+    var heartRate: DayHeartRateData?
+    var hrv: DayHRVData?
+    var sleepBlocks: [SleepBlock]
+    var battery: Int?
+
+    /// 睡眠总秒数（不含清醒段）
+    var sleepingSeconds: Int {
+        let s = sleepBlocks.reduce(0.0) { acc, b in
+            b.stage == .awake ? acc : acc + b.duration
+        }
+        return Int(s.rounded())
+    }
+
+    /// 睡眠窗口内平均心率
+    var avgSleepingHR: Double? {
+        guard let hr = heartRate, hr.intervalMinutes > 0 else { return nil }
+        var sum = 0.0, n = 0
+        for (i, bpm) in hr.slots.enumerated() where bpm > 0 {
+            let t = dayStart.addingTimeInterval(TimeInterval(i * hr.intervalMinutes * 60))
+            if sleepBlocks.contains(where: { $0.stage != .awake && t >= $0.start && t < $0.end }) {
+                sum += Double(bpm); n += 1
+            }
+        }
+        return n > 0 ? sum / Double(n) : nil
+    }
+
+    /// 全天非零 HRV 均值（毫秒）
+    var avgHRV: Double? {
+        guard let hrv = hrv else { return nil }
+        let vals = hrv.slots.filter { $0 > 0 }
+        guard !vals.isEmpty else { return nil }
+        return Double(vals.reduce(0, +)) / Double(vals.count)
+    }
+
+    /// 静息心率（v1 近似：全天非零心率最小值，待 Phase 3 校准）
+    var restingHR: Int? {
+        guard let hr = heartRate else { return nil }
+        let vals = hr.slots.filter { $0 > 0 }
+        return vals.min()
+    }
+
+    /// Intervals.icu wellness 日期字段（yyyy-MM-dd，本地日期）
+    var wellnessDate: String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        f.timeZone = TimeZone.current
+        return f.string(from: dayStart)
+    }
+}

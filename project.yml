@@ -1,0 +1,40 @@
+# XcodeGen 工程定义：在 macOS 上执行 `xcodegen generate` 生成 Leaptic.xcodeproj
+# 说明：本目录（ios_app/）内容即 GitHub 仓库根目录
+name: Leaptic
+
+options:
+  bundleIdPrefix: icu.leaptic
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"          # 仅 iPhone
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    INFOPLIST_FILE: Info.plist
+    CODE_SIGN_ENTITLEMENTS: Leaptic.entitlements
+    GENERATE_INFOPLIST_FILE: NO
+    # AltStore / Sideloadly 侧载时会用用户自己的证书重签，CI 不做签名
+    CODE_SIGN_STYLE: Manual
+
+targets:
+  Leaptic:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: icu.leaptic.app
+        CODE_SIGN_IDENTITY: ""
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGNING_ALLOWED: NO
+
+schemes:
+  Leaptic:
+    build:
+      targets:
+        Leaptic: all

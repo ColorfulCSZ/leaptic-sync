@@ -1,0 +1,50 @@
+# GitHub Actions：macOS runner 云编译 iOS App
+# 注意：仓库根目录应为 ios_app/ 目录的内容（本文件位于仓库的 .github/workflows/ 下）。
+# 流程：安装 XcodeGen → 生成工程 → 不签名编译 → 打包 IPA → 上传构建产物。
+# IPA 不签名（AltStore / Sideloadly 安装时会用你的 Apple ID 重签）。
+name: iOS 构建
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 生成 Xcode 工程
+        run: xcodegen generate
+
+      - name: 编译（不签名）
+        run: |
+          xcodebuild build \
+            -project Leaptic.xcodeproj \
+            -scheme Leaptic \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: 打包 IPA
+        run: |
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          echo "APP_PATH=$APP_PATH"
+          rm -rf Payload Leaptic.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qr Leaptic.ipa Payload
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: Leaptic-IPA
+          path: Leaptic.ipa
