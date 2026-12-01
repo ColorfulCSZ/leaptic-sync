@@ -287,8 +287,9 @@ final class SyncEngine: ObservableObject {
             guard let parsed = try? await commands.execute(
                 .pressureHistory,
                 payload: FrameCodec.pressureHistoryPayload(startDeviceSeconds: cursor),
-                timeout: 15
-            ) { PressureHistoryParser() } else { break }
+                timeout: 15,
+                makeParser: { PressureHistoryParser() }
+            ) else { break }
 
             let recs = parsed.records
             if recs.isEmpty { break }

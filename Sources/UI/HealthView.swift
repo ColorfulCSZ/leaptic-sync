@@ -339,7 +339,13 @@ struct ChartPoint: Identifiable {
 struct HealthCard<Content: View>: View {
     let title: String
     let value: String
-    @ViewBuilder var content: Content
+    private let content: Content
+
+    init(title: String, value: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.value = value
+        self.content = content()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {

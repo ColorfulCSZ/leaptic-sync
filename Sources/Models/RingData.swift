@@ -169,4 +169,19 @@ extension DaySummary: Codable {
         pressure = try c.decodeIfPresent([TimedValue].self, forKey: .pressure) ?? []
         temperature = try c.decodeIfPresent([TimedValue].self, forKey: .temperature) ?? []
     }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(dayOffset, forKey: .dayOffset)
+        try c.encode(dayStart, forKey: .dayStart)
+        try c.encodeIfPresent(heartRate, forKey: .heartRate)
+        try c.encodeIfPresent(hrv, forKey: .hrv)
+        try c.encode(sleepBlocks, forKey: .sleepBlocks)
+        try c.encodeIfPresent(battery, forKey: .battery)
+        try c.encodeIfPresent(steps, forKey: .steps)
+        try c.encodeIfPresent(stepSlots, forKey: .stepSlots)
+        try c.encode(spo2, forKey: .spo2)
+        try c.encode(pressure, forKey: .pressure)
+        try c.encode(temperature, forKey: .temperature)
+    }
 }
