@@ -9,7 +9,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: echo "ubuntu ok"
-  test-macos:
+  test-macos-14:
     runs-on: macos-14
     steps:
-      - run: echo "macos ok"
+      - run: echo "macos-14 ok"
+  test-macos-15:
+    runs-on: macos-15
+    steps:
+      - run: echo "macos-15 ok"
+  test-macos-latest:
+    runs-on: macos-latest
+    steps:
+      - run: echo "macos-latest ok"
