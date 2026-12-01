@@ -8,6 +8,7 @@ struct LeapticApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(engine)
+                .environmentObject(engine.ble)
                 .task {
                     engine.start()
                 }

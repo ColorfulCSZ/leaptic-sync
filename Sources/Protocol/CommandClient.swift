@@ -21,6 +21,12 @@ final class CommandClient {
     private let ble: BLESession
     private let maxRetry = 2
 
+    /// 原始字节响应命令：首字节是数据而非分片序号，不能按 opcode|0x80 判错
+    /// （如压力记录首字节是时间戳低字节，可能撞上错误标志值）
+    private static let rawResponseOpcodes: Set<RingOpcode> = [
+        .dataDistribution, .pressureHistory, .stepsToday,
+    ]
+
     init(ble: BLESession) {
         self.ble = ble
     }
@@ -69,8 +75,8 @@ final class CommandClient {
             // 通知数据 → 喂解析器；解析完成则结束本次命令
             ble.onNotification = { [weak self] data in
                 guard let self = self else { return }
-                // 错误应答：首字节 == opcode|0x80（数据分布为原始位图，不排除误判，见规格 §2.2）
-                if opcode != .dataDistribution,
+                // 错误应答：首字节 == opcode|0x80（原始字节响应命令除外，见规格 §2.2）
+                if !Self.rawResponseOpcodes.contains(opcode),
                    let first = data.first, first == (opcode.rawValue | 0x80) {
                     gate.runOnce {
                         self.ble.onNotification = nil

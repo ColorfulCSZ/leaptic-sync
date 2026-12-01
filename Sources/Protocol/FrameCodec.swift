@@ -39,13 +39,21 @@ enum RingOpcode: UInt8 {
     case battery = 3            // 电量
     case setPhoneOS = 4         // 设置手机 OS
     case bindSuccess = 16       // 绑定成功（真机验证需要时才发）
+    case pressureHistory = 20   // 读压力历史（短命令，一次 50 条）
     case heartRateHistory = 21  // 读心率历史
+    case heartRateSetting = 22  // 心率监测开关/间隔（MixtureReq）
     case realTimeHeartRate = 30 // 实时心率
-    case hrvEnable = 56         // HRV 开关
-    case hrv = 57               // 读 HRV
-    case functionSupport = 60   // 功能支持查询
+    case findDevice = 80        // 找设备（让戒指震动，payload 55 AA）
+    case spo2Setting = 44       // 血氧监测开关（MixtureReq）
+    case stepsDetail = 67       // 某日步数明细（15 分钟段）
     case sleepDetails = 68      // 读睡眠（15 分钟段）
     case dataDistribution = 70  // 数据分布查询
+    case stepsToday = 72        // 今日步数
+    case pressureSetting = 54   // 压力监测开关（MixtureReq）
+    case hrvEnable = 56         // HRV 开关（MixtureReq）
+    case hrv = 57               // 读 HRV
+    case sugarLipidsSetting = 58 // 血糖/体温/情绪等设置（MixtureReq，体温子命令 3）
+    case functionSupport = 60   // 功能支持查询
     case startHeartRate = 105   // 开始心率测量
     case stopHeartRate = 106    // 停止心率测量
     case userID = 124           // 用户 ID（真机验证需要时才发）
@@ -91,6 +99,54 @@ enum FrameCodec {
     /// 睡眠（opcode 68）：[dayOffset, 0x0F, segStart, segEnd]，0..95 共 96 段
     static func sleepPayload(dayOffset: Int) -> [UInt8] {
         [UInt8(clamping: dayOffset), 0x0F, 0, 95]
+    }
+
+    // MARK: 监测设置（均为 MixtureReq：[子命令][参数…]，ACK 应答）
+
+    /// 心率监测设置（opcode 22，HeartRateSettingReq）：
+    /// 读 [01]；写 [02, 开(1)/关(2), 间隔分钟]
+    static func heartRateSettingPayload(enabled: Bool, intervalMinutes: Int) -> [UInt8] {
+        [0x02, enabled ? 0x01 : 0x02, UInt8(clamping: intervalMinutes)]
+    }
+
+    /// HRV 开关（opcode 56，HrvSettingReq）：读 [01]；写 [02, 1/0]
+    static func hrvSettingPayload(enabled: Bool) -> [UInt8] {
+        [0x02, enabled ? 0x01 : 0x00]
+    }
+
+    /// 血氧监测设置（opcode 44，BloodOxygenSettingReq）：读 [01]；写 [02, 1/0]
+    static func spo2SettingPayload(enabled: Bool) -> [UInt8] {
+        [0x02, enabled ? 0x01 : 0x00]
+    }
+
+    /// 压力监测设置（opcode 54，PressureSettingReq）：读 [01]；写 [02, 1/0]
+    /// （原 App 写时带缓存的间隔字节 [02, 1/0, i2, i3]，缺省间隔交给设备默认值）
+    static func pressureSettingPayload(enabled: Bool) -> [UInt8] {
+        [0x02, enabled ? 0x01 : 0x00]
+    }
+
+    /// 体温监测设置（opcode 58，SugarLipidsSettingReq 子命令 TYPE_TEMPERATURE=3）：
+    /// 读 [03, 01]；写 [03, 02, 1/0, interval]（与官方 getWriteTemperatureInstance 一致，interval = 开 ? 1 : 0）
+    static func temperatureSettingPayload(enabled: Bool) -> [UInt8] {
+        [0x03, 0x02, enabled ? 0x01 : 0x00, enabled ? 0x01 : 0x00]
+    }
+
+    // MARK: 步数 / 压力历史
+
+    /// 压力历史（opcode 20，ReadPressureReq）：
+    /// [起始时间戳 4B 小端"设备用秒", 0, 50]，一次最多 50 条
+    static func pressureHistoryPayload(startDeviceSeconds: Int) -> [UInt8] {
+        le32(UInt32(bitPattern: Int32(startDeviceSeconds))) + [0, 50]
+    }
+
+    /// 步数明细（opcode 67，ReadDetailSportDataReq）：[dayOffset, 15, segStart, segEnd, 1]
+    static func stepsDetailPayload(dayOffset: Int) -> [UInt8] {
+        [UInt8(clamping: dayOffset), 15, 0, 95, 1]
+    }
+
+    /// 找设备（opcode 80，FindDeviceReq）：payload 固定 [0x55, 0xAA]
+    static func findDevicePayload() -> [UInt8] {
+        [0x55, 0xAA]
     }
 
     // MARK: 字节工具

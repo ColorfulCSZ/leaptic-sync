@@ -1,77 +1,33 @@
 import SwiftUI
 
-// MARK: - 主界面：连接状态 / 最近同步 / 立即同步
+// MARK: - 主界面：三栏（健康 / 设备 / 设置）
+// 布局参考 PulseLoop、RingConn / 小米运动健康的「健康-设备-我的」结构
 struct ContentView: View {
-    @EnvironmentObject var engine: SyncEngine
-
     var body: some View {
-        NavigationStack {
-            List {
-                Section("戒指") {
-                    LabeledContent("连接状态", value: engine.bleState.description)
-                    if let fw = engine.firmware {
-                        LabeledContent("固件版本", value: fw)
-                    }
-                    if let b = engine.battery {
-                        LabeledContent("电量", value: "\(b)%")
-                    }
-                }
-
-                Section("同步") {
-                    LabeledContent("最近同步") {
-                        if let t = engine.lastSync {
-                            Text(t.formatted(date: .abbreviated, time: .shortened))
-                        } else {
-                            Text("从未同步").foregroundColor(.secondary)
-                        }
-                    }
-
-                    Button {
-                        Task { await engine.syncNow() }
-                    } label: {
-                        if engine.isSyncing {
-                            HStack {
-                                ProgressView()
-                                Text("同步中…")
-                            }
-                        } else {
-                            Text("立即同步")
-                        }
-                    }
-                    .disabled(engine.isSyncing)
-
-                    switch engine.phase {
-                    case .syncing(let msg):
-                        Text(msg).font(.footnote).foregroundColor(.secondary)
-                    case .failed(let msg):
-                        Text(msg).font(.footnote).foregroundColor(.red)
-                    case .done:
-                        Text("同步完成").font(.footnote).foregroundColor(.green)
-                    case .idle:
-                        EmptyView()
-                    }
-                }
-
-                Section {
-                    Text("提示：iOS 后台蓝牙唤醒由系统调度，自动同步频率不保证。建议每天打开 App 点一次\"立即同步\"；协议支持按天补拉，数据不会丢。")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                }
-            }
-            .navigationTitle("Leaptic 同步")
-            .toolbar {
-                NavigationLink {
-                    SettingsView()
-                } label: {
-                    Image(systemName: "gearshape")
-                }
-            }
+        TabView {
+            HealthView()
+                .tabItem { Label("健康", systemImage: "waveform.path.ecg") }
+            DeviceView()
+                .tabItem { Label("设备", systemImage: "antenna.radiowaves.left.and.right") }
+            SettingsView()
+                .tabItem { Label("设置", systemImage: "gearshape") }
         }
     }
 }
 
-// MARK: - 设置页：Intervals.icu API key / 补拉天数
+// MARK: - 设置页：戒指监测开关 / Intervals.icu / 同步
 struct SettingsView: View {
+    @EnvironmentObject var engine: SyncEngine
+
+    @AppStorage(LocalStore.Key.hrMonitorEnabled.rawValue) private var hrMonitorEnabled = true
+    @AppStorage(LocalStore.Key.hrIntervalMinutes.rawValue) private var hrIntervalMinutes = 5
+    @AppStorage(LocalStore.Key.hrvEnabled.rawValue) private var hrvEnabled = true
+    @AppStorage(LocalStore.Key.spo2Enabled.rawValue) private var spo2Enabled = true
+    @AppStorage(LocalStore.Key.pressureEnabled.rawValue) private var pressureEnabled = true
+    @AppStorage(LocalStore.Key.temperatureEnabled.rawValue) private var temperatureEnabled = true
+    @AppStorage(LocalStore.Key.notifyEnabled.rawValue) private var notifyEnabled = false
+    @AppStorage(LocalStore.Key.alarmEnabled.rawValue) private var alarmEnabled = false
+
     @AppStorage(LocalStore.Key.apiKey.rawValue) private var apiKey = ""
     @AppStorage(LocalStore.Key.athleteId.rawValue) private var athleteId = "0"
     @AppStorage(LocalStore.Key.backfillDays.rawValue) private var backfillDays = 7
@@ -80,7 +36,48 @@ struct SettingsView: View {
     @State private var testResult: String?
 
     var body: some View {
-        List {
+        NavigationStack {
+            List {
+                Section("戒指监测") {
+                Toggle("心率监测", isOn: $hrMonitorEnabled)
+                if hrMonitorEnabled {
+                    Picker("心率采集间隔", selection: $hrIntervalMinutes) {
+                        ForEach([1, 5, 10, 30, 60], id: \.self) { m in
+                            Text("\(m) 分钟").tag(m)
+                        }
+                    }
+                }
+                Toggle("HRV 监测", isOn: $hrvEnabled)
+                Toggle("血氧监测", isOn: $spo2Enabled)
+                Toggle("压力监测", isOn: $pressureEnabled)
+                Toggle("体温监测", isOn: $temperatureEnabled)
+
+                Button {
+                    Task { await engine.applyDeviceSettings() }
+                } label: {
+                    Text("应用到戒指")
+                }
+                .disabled(engine.bleState != .ready)
+
+                if let msg = engine.actionMessage {
+                    Text(msg).font(.footnote).foregroundColor(.secondary)
+                }
+
+                Text("间隔越短精度越高、越耗电（默认 5 分钟）。点\"应用到戒指\"立即生效；之后每次同步也会自动应用。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+
+            Section("消息与提醒") {
+                Toggle("消息通知", isOn: $notifyEnabled)
+                    .disabled(true)
+                Toggle("闹钟", isOn: $alarmEnabled)
+                    .disabled(true)
+                Text("协议已确认（消息推送 opcode 81 / 读闹钟 opcode 36），下一批接入后开关自动生效。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+
             Section("Intervals.icu") {
                 SecureField("API key（Settings → Developer Settings 生成）", text: $apiKey)
                     .textInputAutocapitalization(.never)
@@ -114,8 +111,9 @@ struct SettingsView: View {
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
+            }
+            .navigationTitle("设置")
         }
-        .navigationTitle("设置")
     }
 
     private func test() async {

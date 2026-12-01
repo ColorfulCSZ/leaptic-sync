@@ -1,0 +1,428 @@
+import Foundation
+import SwiftUI
+import Charts
+
+// MARK: - 健康面板
+// 日期切换 + 指标卡片（静息心率 / HRV / 睡眠 / 步数 / 压力 / 血氧·体温占位）+ 7 天趋势
+// 图表用 Swift Charts（iOS 16 LineMark / BarMark）；睡眠分期为自绘横条（跨午夜时间轴）
+struct HealthView: View {
+    @EnvironmentObject var engine: SyncEngine
+
+    /// 0 = 今天，1 = 昨天……（协议按 dayOffset 补拉，最多 29 天）
+    @State private var dayOffset = 0
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 12) {
+                    dayPicker
+
+                    if let s = summary(for: dayOffset) {
+                        dayCards(s)
+                    } else {
+                        emptyDay
+                    }
+
+                    trendSection
+                }
+                .padding()
+            }
+            .navigationTitle("健康")
+        }
+    }
+
+    // MARK: 顶部日期切换
+
+    private var dayPicker: some View {
+        HStack {
+            Button {
+                dayOffset += 1
+            } label: {
+                Image(systemName: "chevron.left")
+            }
+            .disabled(dayOffset >= 29)
+
+            Spacer()
+            Text(dayTitle)
+                .font(.headline)
+            Spacer()
+
+            Button {
+                dayOffset -= 1
+            } label: {
+                Image(systemName: "chevron.right")
+            }
+            .disabled(dayOffset <= 0)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private var dayTitle: String {
+        let day = DeviceTime.localMidnight(dayOffset: dayOffset)
+        if dayOffset == 0 { return "今天" }
+        if dayOffset == 1 { return "昨天" }
+        return day.formatted(date: .abbreviated, time: .omitted)
+    }
+
+    // MARK: 当日卡片
+
+    @ViewBuilder
+    private func dayCards(_ s: DaySummary) -> some View {
+        // 静息心率
+        HealthCard(title: "静息心率",
+                   value: s.restingHR.map { "\($0) bpm" } ?? "—") {
+            if let hr = s.heartRate {
+                let points = Self.hrPoints(hr, dayStart: s.dayStart)
+                if points.isEmpty {
+                    NoDataText()
+                } else {
+                    Chart(points) { p in
+                        LineMark(x: .value("时间", p.date), y: .value("bpm", p.value))
+                            .foregroundStyle(.red)
+                            .interpolationMethod(.monotone)
+                    }
+                    .chartXAxis(.hidden)
+                    .chartYAxis(.hidden)
+                    .frame(height: 110)
+                }
+            } else {
+                NoDataText()
+            }
+        }
+
+        // HRV
+        HealthCard(title: "HRV（SDNN）",
+                   value: s.avgHRV.map { String(format: "%.0f ms", $0) } ?? "—") {
+            if let hrv = s.hrv {
+                let points = Self.hrvPoints(hrv, dayStart: s.dayStart)
+                if points.isEmpty {
+                    NoDataText()
+                } else {
+                    Chart(points) { p in
+                        LineMark(x: .value("时间", p.date), y: .value("ms", p.value))
+                            .foregroundStyle(.purple)
+                            .interpolationMethod(.monotone)
+                    }
+                    .chartXAxis(.hidden)
+                    .chartYAxis(.hidden)
+                    .frame(height: 110)
+                }
+            } else {
+                NoDataText()
+            }
+        }
+
+        // 睡眠
+        HealthCard(title: "睡眠",
+                   value: s.sleepingSeconds > 0 ? Self.durationText(s.sleepingSeconds) : "—") {
+            if s.sleepBlocks.isEmpty {
+                NoDataText()
+            } else {
+                SleepStageBar(blocks: s.sleepBlocks)
+                let m = s.sleepStageMinutes
+                Text("深睡 \(m.deep) 分 · 浅睡 \(m.light) 分 · 清醒 \(m.awake) 分")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        }
+
+        // 步数
+        HealthCard(title: "步数",
+                   value: s.stepTotal.map { "\($0.formatted()) 步" } ?? "—") {
+            let hourly = Self.hourlySteps(s)
+            if hourly.contains(where: { $0.value > 0 }) {
+                Chart(hourly) { p in
+                    BarMark(x: .value("时间", p.date), y: .value("步", p.value))
+                        .foregroundStyle(.green)
+                }
+                .chartXAxis(.hidden)
+                .chartYAxis(.hidden)
+                .frame(height: 110)
+            } else {
+                NoDataText()
+            }
+        }
+
+        // 压力
+        HealthCard(title: "压力",
+                   value: s.pressureAvg.map { String(format: "%.0f", $0) } ?? "—") {
+            let points = s.pressure.map {
+                ChartPoint(id: $0.minute,
+                           date: s.dayStart.addingTimeInterval(TimeInterval($0.minute * 60)),
+                           value: $0.value)
+            }
+            if points.isEmpty {
+                NoDataText()
+            } else {
+                Chart(points) { p in
+                    LineMark(x: .value("时间", p.date), y: .value("压力", p.value))
+                        .foregroundStyle(.orange)
+                        .interpolationMethod(.monotone)
+                }
+                .chartXAxis(.hidden)
+                .chartYAxis(.hidden)
+                .frame(height: 110)
+            }
+        }
+
+        // 血氧 / 体温：历史曲线走大数据通道，下一批接入
+        HealthCard(title: "血氧", value: "—") {
+            Text("历史曲线待下一批（需真机验证大数据通道）；监测开关已在设置页生效。")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+        HealthCard(title: "体温", value: "—") {
+            Text("历史曲线待下一批（需真机验证大数据通道）；监测开关已在设置页生效。")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
+
+    private var emptyDay: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "heart.text.square")
+                .font(.largeTitle)
+                .foregroundColor(.secondary)
+            Text("当日暂无数据")
+                .font(.headline)
+            Text("到「设备」页点\"立即同步\"，从戒指拉取心率 / HRV / 睡眠 / 步数 / 压力。")
+                .font(.footnote)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 32)
+    }
+
+    // MARK: 7 天趋势
+
+    private var trendSection: some View {
+        let days = trendDays
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("近 7 天趋势")
+                .font(.headline)
+                .padding(.top, 8)
+
+            if days.isEmpty {
+                NoDataText()
+            } else {
+                HStack(spacing: 12) {
+                    trendCard("静息心率", color: .red, points: days.compactMap { d in
+                        d.restingHR.map { ChartPoint(id: d.dayOffset, date: d.dayStart, value: Double($0)) }
+                    })
+                    trendCard("HRV", color: .purple, points: days.compactMap { d in
+                        d.avgHRV.map { ChartPoint(id: d.dayOffset, date: d.dayStart, value: $0) }
+                    })
+                }
+                HStack(spacing: 12) {
+                    trendCard("睡眠(小时)", color: .blue, bars: days.map { d in
+                        ChartPoint(id: d.dayOffset, date: d.dayStart, value: Double(d.sleepingSeconds) / 3600)
+                    })
+                    trendCard("步数", color: .green, bars: days.map { d in
+                        ChartPoint(id: d.dayOffset, date: d.dayStart, value: Double(d.stepTotal ?? 0))
+                    })
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func trendCard(_ title: String, color: Color,
+                           points: [ChartPoint] = [], bars: [ChartPoint] = []) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.caption)
+                .foregroundColor(.secondary)
+            if points.isEmpty && bars.isEmpty {
+                NoDataText()
+            } else if !bars.isEmpty {
+                Chart(bars) { p in
+                    BarMark(x: .value("日", p.date), y: .value(title, p.value))
+                        .foregroundStyle(color)
+                }
+                .chartXAxis(.hidden)
+                .chartYAxis(.hidden)
+                .frame(height: 80)
+            } else {
+                Chart(points) { p in
+                    LineMark(x: .value("日", p.date), y: .value(title, p.value))
+                        .foregroundStyle(color)
+                        .interpolationMethod(.monotone)
+                    PointMark(x: .value("日", p.date), y: .value(title, p.value))
+                        .foregroundStyle(color)
+                }
+                .chartXAxis(.hidden)
+                .chartYAxis(.hidden)
+                .frame(height: 80)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .secondarySystemBackground)))
+    }
+
+    // MARK: 数据源
+
+    private func summary(for dayOffset: Int) -> DaySummary? {
+        let day = DeviceTime.localMidnight(dayOffset: dayOffset)
+        let key = DaySummary.dateFormatter.string(from: day)
+        return engine.records.first { $0.wellnessDate == key }
+    }
+
+    /// 近 7 天（含今天）按日期升序
+    private var trendDays: [DaySummary] {
+        (0..<7).reversed().compactMap { summary(for: $0) }
+    }
+
+    // MARK: 取点工具
+
+    static func hrPoints(_ hr: DayHeartRateData, dayStart: Date) -> [ChartPoint] {
+        var out: [ChartPoint] = []
+        for (i, bpm) in hr.slots.enumerated() where bpm > 0 {
+            out.append(ChartPoint(
+                id: i,
+                date: dayStart.addingTimeInterval(TimeInterval(i * hr.intervalMinutes * 60)),
+                value: Double(bpm)
+            ))
+        }
+        return out
+    }
+
+    static func hrvPoints(_ hrv: DayHRVData, dayStart: Date) -> [ChartPoint] {
+        var out: [ChartPoint] = []
+        for (i, v) in hrv.slots.enumerated() where v > 0 {
+            out.append(ChartPoint(
+                id: i,
+                date: dayStart.addingTimeInterval(TimeInterval(i * 5 * 60)),
+                value: Double(v)
+            ))
+        }
+        return out
+    }
+
+    /// 96 个 15 分钟段 → 24 个小时柱
+    static func hourlySteps(_ s: DaySummary) -> [ChartPoint] {
+        guard let slots = s.stepSlots else { return [] }
+        var out: [ChartPoint] = []
+        for h in 0..<24 {
+            var sum = 0
+            for q in 0..<4 {
+                let idx = h * 4 + q
+                if idx < slots.count { sum += slots[idx] }
+            }
+            out.append(ChartPoint(
+                id: h,
+                date: s.dayStart.addingTimeInterval(TimeInterval(h * 3600)),
+                value: Double(sum)
+            ))
+        }
+        return out
+    }
+
+    static func durationText(_ seconds: Int) -> String {
+        let h = seconds / 3600
+        let m = (seconds % 3600) / 60
+        return h > 0 ? "\(h) 小时 \(m) 分" : "\(m) 分"
+    }
+}
+
+// MARK: - 图表数据点
+
+struct ChartPoint: Identifiable {
+    let id: Int
+    let date: Date
+    let value: Double
+}
+
+// MARK: - 卡片容器
+
+struct HealthCard<Content: View>: View {
+    let title: String
+    let value: String
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text(value)
+                    .font(.title3.bold())
+            }
+            content
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .secondarySystemBackground)))
+    }
+}
+
+struct NoDataText: View {
+    var body: some View {
+        Text("无数据")
+            .font(.caption)
+            .foregroundColor(.secondary)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.vertical, 8)
+    }
+}
+
+// MARK: - 睡眠分期横条（GeometryReader 自绘，跨午夜时间轴）
+struct SleepStageBar: View {
+    let blocks: [SleepBlock]
+
+    var body: some View {
+        if let start = blocks.map(\.start).min(),
+           let end = blocks.map(\.end).max() {
+            let total = max(60, end.timeIntervalSince(start))
+            VStack(alignment: .leading, spacing: 6) {
+                GeometryReader { geo in
+                    ForEach(Array(blocks.enumerated()), id: \.offset) { _, b in
+                        let x = geo.size.width * CGFloat(b.start.timeIntervalSince(start) / total)
+                        let w = max(2 as CGFloat, geo.size.width * CGFloat(b.duration / total))
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(color(for: b.stage))
+                            .frame(width: w, height: 18)
+                            .offset(x: x, y: (geo.size.height - 18) / 2)
+                    }
+                }
+                .frame(height: 18)
+
+                HStack {
+                    Text(start.formatted(date: .omitted, time: .shortened))
+                    Spacer()
+                    Text(end.formatted(date: .omitted, time: .shortened))
+                }
+                .font(.caption2)
+                .foregroundColor(.secondary)
+
+                HStack(spacing: 14) {
+                    legend(.deep, "深睡")
+                    legend(.light, "浅睡")
+                    legend(.awake, "清醒")
+                }
+                .font(.caption2)
+            }
+        }
+    }
+
+    private func legend(_ stage: SleepStage, _ label: String) -> some View {
+        HStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(color(for: stage))
+                .frame(width: 10, height: 10)
+            Text(label)
+        }
+    }
+
+    private func color(for stage: SleepStage) -> Color {
+        switch stage {
+        case .deep: return .indigo
+        case .light: return .blue
+        case .awake: return .orange
+        case .unspecified: return .gray
+        }
+    }
+}

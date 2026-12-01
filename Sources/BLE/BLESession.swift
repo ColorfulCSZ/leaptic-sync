@@ -30,7 +30,15 @@ final class BLESession: NSObject, ObservableObject {
     static let firmwareRevisionUUID = CBUUID(string: "2A26")
     static let hardwareRevisionUUID = CBUUID(string: "2A27")
 
+    /// 扫描发现的周边设备（供 UI 列表选择；戒指通常不在广播包携带服务 UUID，不能只按服务过滤）
+    struct DiscoveredDevice: Identifiable, Equatable {
+        let id: UUID
+        var name: String
+        var rssi: Int
+    }
+
     @Published private(set) var state: LinkState = .idle
+    @Published private(set) var discovered: [DiscoveredDevice] = []
     /// 设备信息（固件/硬件版本）
     @Published private(set) var firmware: String?
     @Published private(set) var hardware: String?
@@ -46,6 +54,9 @@ final class BLESession: NSObject, ObservableObject {
     private var notifyChar: CBCharacteristic?
     private var wantConnected = false
     private var restoreID = "icu.leaptic.ble.restore"
+    /// 扫描到的外设缓存（按 UUID 索引，供 connect(to:) 使用）
+    private var knownPeripherals: [UUID: CBPeripheral] = [:]
+    private static let preferredNameKey = "ble.preferredDeviceName"
 
     override init() {
         super.init()
@@ -67,10 +78,27 @@ final class BLESession: NSObject, ObservableObject {
         }
     }
 
+    /// 全量扫描（不按服务 UUID 过滤——戒指广播包通常不带服务 UUID，按服务过滤会永远扫不到）。
+    /// 发现的设备进 discovered 列表；名称匹配启发式或用户点选后连接。
     func scan() {
         guard central.state == .poweredOn else { return }
-        central.scanForPeripherals(withServices: [Self.serviceUUID], options: nil)
+        discovered.removeAll()
+        central.scanForPeripherals(withServices: nil, options: [
+            CBCentralManagerScanOptionAllowDuplicatesKey: false,
+        ])
         setState(.scanning)
+    }
+
+    /// 手动连接列表中的某个设备
+    func connect(to id: UUID) {
+        guard let entry = knownPeripherals[id] else { return }
+        central.stopScan()
+        peripheral = entry
+        entry.delegate = self
+        // 记住用户选择，下次扫描优先自动连它
+        UserDefaults.standard.set(entry.name, forKey: Self.preferredNameKey)
+        setState(.connecting)
+        central.connect(entry, options: nil)
     }
 
     func disconnect() {
@@ -130,11 +158,37 @@ extension BLESession: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        central.stopScan()
-        self.peripheral = peripheral
-        peripheral.delegate = self
-        setState(.connecting)
-        central.connect(peripheral, options: nil)
+        knownPeripherals[peripheral.identifier] = peripheral
+        let name = peripheral.name
+            ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
+            ?? "未知设备"
+        let rssi = RSSI.intValue
+        if let i = discovered.firstIndex(where: { $0.id == peripheral.identifier }) {
+            discovered[i].rssi = rssi
+            discovered[i].name = name
+        } else {
+            discovered.append(DiscoveredDevice(id: peripheral.identifier, name: name, rssi: rssi))
+        }
+        discovered.sort { $0.rssi > $1.rssi }
+
+        // 自动连接：上次记住的设备名，或名称含 Leaptic/Oudmon/Ring 关键字（用户也可手动点选）
+        guard self.peripheral == nil, state != .connecting, state != .ready else { return }
+        let preferred = UserDefaults.standard.string(forKey: Self.preferredNameKey)
+        let isCandidate = name == preferred
+            || Self.nameLooksLikeRing(name)
+        if isCandidate {
+            central.stopScan()
+            self.peripheral = peripheral
+            peripheral.delegate = self
+            setState(.connecting)
+            central.connect(peripheral, options: nil)
+        }
+    }
+
+    /// 名称启发式：匹配不到就靠 UI 设备列表手动选
+    private static func nameLooksLikeRing(_ name: String) -> Bool {
+        let n = name.lowercased()
+        return n.contains("leaptic") || n.contains("oudmon") || n.contains("ring")
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
@@ -142,6 +196,7 @@ extension BLESession: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        self.peripheral = nil
         setState(.failed("连接失败：\(error?.localizedDescription ?? "未知")"))
         if wantConnected {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in

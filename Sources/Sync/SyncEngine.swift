@@ -1,8 +1,9 @@
 import Foundation
 
 // MARK: - 同步编排（规格 §6）
-// 时序：校时(1) → 数据分布(70) → 按 dayOffset 补拉 心率(21)/HRV(57)/睡眠(68) → 电量(3)
-// 然后写 Apple 健康 + 上传 Intervals.icu。命令严格串行（逐条 await）。
+// 时序：校时(1) → 下发监测设置(22/56/44/54/58) → 数据分布(70) → 按 dayOffset 补拉
+// 心率(21)/HRV(57)/睡眠(68)/步数明细(67)/压力(20) → 今日步数(72) → 电量(3)
+// 然后本地落盘 + 写 Apple 健康 + 上传 Intervals.icu。命令严格串行（逐条 await）。
 @MainActor
 final class SyncEngine: ObservableObject {
     enum Phase: Equatable {
@@ -18,17 +19,25 @@ final class SyncEngine: ObservableObject {
     @Published var battery: Int?
     @Published var bleState: BLESession.LinkState = .idle
     @Published var firmware: String?
+    /// 逐日记录（UI 健康面板 / 7 天趋势）
+    @Published var records: [DaySummary] = []
+    /// 设置下发 / 找设备等一次性操作的结果提示
+    @Published var actionMessage: String?
 
     let ble = BLESession()
     private lazy var commands = CommandClient(ble: ble)
     private let health = HealthKitWriter()
     private var store = LocalStore()
+    private let recordStore = RecordStore()
     private var started = false
+    /// 命令通道占用（同步与设置下发互斥，防 onNotification 回调被覆盖）
+    private var commandBusy = false
 
     /// 启动：接线回调、请求健康授权、启动 BLE
     func start() {
         guard !started else { return }
         started = true
+        records = recordStore.load()
         ble.onStateChange = { [weak self] s in
             Task { @MainActor in self?.bleState = s }
         }
@@ -42,9 +51,13 @@ final class SyncEngine: ObservableObject {
 
     /// 手动/自动触发一次完整同步
     func syncNow() async {
-        guard !isSyncing else { return }
+        guard !isSyncing, !commandBusy else { return }
         isSyncing = true
-        defer { isSyncing = false }
+        commandBusy = true
+        defer {
+            isSyncing = false
+            commandBusy = false
+        }
 
         do {
             // 1. 连接（未连接则等待扫描+连接完成）
@@ -64,7 +77,10 @@ final class SyncEngine: ObservableObject {
                 makeParser: { AckParser() }
             )
 
-            // 3. 数据分布：判断哪些 dayOffset 有数据
+            // 3. 下发监测设置（失败不致命）
+            await sendSettings()
+
+            // 4. 数据分布：判断哪些 dayOffset 有数据
             phase = .syncing("查询数据分布…")
             let distribution = try await commands.execute(
                 .dataDistribution,
@@ -74,11 +90,13 @@ final class SyncEngine: ObservableObject {
             let days = store.backfillDays
             var summaries: [DaySummary] = []
 
-            // 4. 按天补拉
+            // 5. 按天补拉
             for d in 0..<max(1, days) {
                 phase = .syncing("同步第 \(d + 1)/\(days) 天…")
                 var hr: DayHeartRateData?
                 var hrv: DayHRVData?
+                var stepSlots: [Int]?
+                var pressure: [TimedValue] = []
 
                 // 位图判断（bit0=dayOffset0，顺序待真机验证；今天始终尝试）
                 if d == 0 || distribution.hasData(dayOffset: d) {
@@ -99,6 +117,18 @@ final class SyncEngine: ObservableObject {
                     if let p = hrvParsed {
                         hrv = DayHRVData(dayOffset: d, slots: p.result.slots)
                     }
+
+                    // 步数明细：96 个 15 分钟段
+                    if let stepsParsed = try? await commands.execute(
+                        .stepsDetail,
+                        payload: FrameCodec.stepsDetailPayload(dayOffset: d),
+                        timeout: 30
+                    ) { StepsDetailParser() } {
+                        stepSlots = Self.buildStepSlots(from: stepsParsed.segments)
+                    }
+
+                    // 压力历史：50 条/次，按最后时间戳翻页
+                    pressure = await fetchPressure(dayOffset: d)
                 }
 
                 // 睡眠：唤醒日 = d；需要 d 当天段 + d+1 前一晚段（跨午夜，见 SleepAnalyzerUtils）
@@ -114,23 +144,45 @@ final class SyncEngine: ObservableObject {
                 ) { SleepParser() })?.segments ?? []
 
                 let blocks = Self.buildSleepBlocks(dayOffset: d, prevEveningSegments: segPrev, todaySegments: segToday)
-                summaries.append(DaySummary(
+
+                var summary = DaySummary(
                     dayOffset: d,
                     dayStart: DeviceTime.localMidnight(dayOffset: d),
                     heartRate: hr,
                     hrv: hrv,
                     sleepBlocks: blocks,
-                    battery: nil
-                ))
+                    battery: nil,
+                    steps: stepSlots.map { $0.reduce(0, +) },
+                    stepSlots: stepSlots,
+                    spo2: [],
+                    pressure: pressure,
+                    temperature: []
+                )
+
+                // 今日总步数（opcode 72）：明细求和为 0 时兜底
+                if d == 0 {
+                    let today = (try? await commands.execute(
+                        .stepsToday,
+                        timeout: 5
+                    ) { StepsTodayParser() })?.result
+                    if let total = today?.totalSteps, total > 0, (summary.steps ?? 0) == 0 {
+                        summary.steps = total
+                    }
+                }
+
+                summaries.append(summary)
             }
 
-            // 5. 电量
+            // 6. 电量
             phase = .syncing("读取电量…")
             if let bat = try? await commands.execute(.battery, timeout: 5) { BatteryParser() } {
                 battery = bat.level
             }
 
-            // 6. 输出：Apple 健康 + Intervals.icu
+            // 7. 本地落盘 + 发布
+            records = recordStore.upsert(summaries)
+
+            // 8. 输出：Apple 健康 + Intervals.icu
             phase = .syncing("写入 Apple 健康…")
             for s in summaries {
                 try? await health.write(summary: s)
@@ -152,6 +204,112 @@ final class SyncEngine: ObservableObject {
         } catch {
             phase = .failed(Self.describe(error))
         }
+    }
+
+    // MARK: - 设置下发 / 找设备
+
+    /// 手动把设置页的监测开关下发到戒指（同步流程内也会自动应用）
+    func applyDeviceSettings() async {
+        guard !commandBusy else {
+            actionMessage = "有命令正在执行，稍后再试"
+            return
+        }
+        guard ble.isReady else {
+            actionMessage = "戒指未连接，无法应用设置"
+            return
+        }
+        commandBusy = true
+        defer { commandBusy = false }
+        await sendSettings()
+    }
+
+    /// 下发 5 项监测设置（心率/HRV/血氧/压力/体温）。单条失败不致命。
+    private func sendSettings() async {
+        let s = LocalStore()
+        func send(_ opcode: RingOpcode, _ payload: [UInt8]) async {
+            _ = try? await commands.execute(
+                opcode,
+                payload: payload,
+                timeout: 3,
+                optionalResponse: true
+            ) { AckParser() }
+        }
+        await send(.heartRateSetting, FrameCodec.heartRateSettingPayload(
+            enabled: s.hrMonitorEnabled, intervalMinutes: s.hrIntervalMinutes))
+        await send(.hrvEnable, FrameCodec.hrvSettingPayload(enabled: s.hrvEnabled))
+        await send(.spo2Setting, FrameCodec.spo2SettingPayload(enabled: s.spo2Enabled))
+        await send(.pressureSetting, FrameCodec.pressureSettingPayload(enabled: s.pressureEnabled))
+        await send(.sugarLipidsSetting, FrameCodec.temperatureSettingPayload(enabled: s.temperatureEnabled))
+        actionMessage = "监测设置已下发到戒指（心率间隔 \(s.hrIntervalMinutes) 分钟）"
+    }
+
+    /// 找设备：让戒指震动（opcode 80，payload 55 AA）
+    func findDevice() async {
+        guard !commandBusy else {
+            actionMessage = "有命令正在执行，稍后再试"
+            return
+        }
+        guard ble.isReady else {
+            actionMessage = "戒指未连接"
+            return
+        }
+        commandBusy = true
+        defer { commandBusy = false }
+        _ = try? await commands.execute(
+            .findDevice,
+            payload: FrameCodec.findDevicePayload(),
+            timeout: 3,
+            optionalResponse: true
+        ) { AckParser() }
+        actionMessage = "已发送找设备指令（戒指应震动）"
+    }
+
+    // MARK: - 步数 / 压力
+
+    /// 明细段 → 96 个 15 分钟槽
+    private static func buildStepSlots(from segments: [StepsDetailParser.Segment]) -> [Int] {
+        var slots = [Int](repeating: 0, count: 96)
+        for seg in segments where seg.timeIndex >= 0 && seg.timeIndex < 96 {
+            slots[seg.timeIndex] += seg.steps
+        }
+        return slots
+    }
+
+    /// 拉取某日压力历史（opcode 20，每次 50 条；满 50 条则以最后时间戳翻页继续）
+    private func fetchPressure(dayOffset: Int) async -> [TimedValue] {
+        let dayStart = DeviceTime.localMidnight(dayOffset: dayOffset)
+        let dayStartUTC = Int(dayStart.timeIntervalSince1970)
+        let dayEndUTC = dayStartUTC + 86400
+        var cursor = DeviceTime.deviceSeconds(fromUTC: dayStartUTC)
+        var out: [TimedValue] = []
+
+        for _ in 0..<20 {
+            guard let parsed = try? await commands.execute(
+                .pressureHistory,
+                payload: FrameCodec.pressureHistoryPayload(startDeviceSeconds: cursor),
+                timeout: 15
+            ) { PressureHistoryParser() } else { break }
+
+            let recs = parsed.records
+            if recs.isEmpty { break }
+
+            for r in recs where r.utcSeconds >= dayStartUTC && r.utcSeconds < dayEndUTC && r.value > 0 {
+                let minute = (r.utcSeconds - dayStartUTC) / 60
+                if minute >= 0, minute < 1440 {
+                    out.append(TimedValue(minute: minute, value: Double(r.value)))
+                }
+            }
+
+            // 终止符或不足 50 条 = 该日拉完
+            if recs.count < 50 { break }
+            guard let last = recs.last else { break }
+            // 已越过当日 / 无进展保护
+            if last.utcSeconds >= dayEndUTC { break }
+            let next = DeviceTime.deviceSeconds(fromUTC: last.utcSeconds) + 1
+            if next <= cursor { break }
+            cursor = next
+        }
+        return out
     }
 
     // MARK: - 睡眠段合并（参考 SleepAnalyzerUtils.e 的窗口与分期规则）

@@ -40,6 +40,6 @@
 	<key>NSHealthShareUsageDescription</key>
 	<string>读取健康数据用于去重，避免重复写入。</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>将戒指同步的心率、HRV 与睡眠数据写入 Apple 健康。</string>
+	<string>将戒指同步的心率、HRV、睡眠与步数数据写入 Apple 健康。</string>
 </dict>
 </plist>

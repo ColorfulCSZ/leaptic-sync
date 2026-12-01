@@ -330,3 +330,153 @@ struct AckParser: ResponseParser {
         return true
     }
 }
+
+// MARK: - 压力历史（opcode 20，对应 ReadBlePressureRsp）
+// 无分片头：每包一条记录 ——
+//   [0..3] 时间戳（小端"本地纪元秒"，UTC = 值 − 时区偏移）
+//   [4]&0xFF 存储标志   [5]&0xFF 压力值
+// 前 4 字节 == 0xFFFFFFFF → 终止 / 无数据；单次应答最多 50 条（不足 50 条以终止符结束）
+struct PressureHistoryParser: ResponseParser {
+    struct Record {
+        /// 真实 UTC 秒
+        var utcSeconds: Int
+        /// 压力值
+        var value: Int
+        /// 存储标志（语义待真机验证）
+        var flag: Int
+    }
+
+    private(set) var records: [Record] = []
+    private var finished = false
+
+    mutating func feed(_ packet: Data) -> Bool {
+        guard !finished else { return true }
+        let b = Array(packet)
+        guard b.count >= 6 else {
+            // 长度不足按终止处理（防挂起）
+            finished = true
+            return true
+        }
+        if b[0] == 0xFF, b[1] == 0xFF, b[2] == 0xFF, b[3] == 0xFF {
+            finished = true
+            return true
+        }
+        let deviceSec = Int32(bitPattern: FrameCodec.u32LE(b, 0))
+        records.append(Record(
+            utcSeconds: DeviceTime.utcSeconds(fromDevice: Int(deviceSec)),
+            value: Int(b[5]),
+            flag: Int(b[4])
+        ))
+        if records.count >= 50 {
+            finished = true
+            return true
+        }
+        return false
+    }
+}
+
+// MARK: - 今日步数（opcode 72，对应 TodaySportDataRsp）
+// 单包响应、无分片头。字段按大端解析（BLEDataFormatUtils.bytes2Int 为大端，jadx 未反转数组）：
+//   [0..2] 总步数  [3..5] 跑步步数  [6..8] 卡路里  [9..11] 步行距离  [12..13] 运动时长(分钟，大端 16 位)
+// 注意：协议里其它多字节整数都是小端；若真机数值离谱（如几百万步），改按小端解析。
+struct StepsTodayParser: ResponseParser {
+    struct Parsed {
+        var totalSteps: Int
+        var runningSteps: Int
+        var calorie: Int
+        var walkDistance: Int
+        var sportDurationMin: Int
+    }
+
+    private(set) var result: Parsed?
+    private var finished = false
+
+    mutating func feed(_ packet: Data) -> Bool {
+        guard !finished else { return true }
+        finished = true
+        let b = Array(packet)
+        guard b.count >= 14 else { return true }
+        result = Parsed(
+            totalSteps: Self.u24BE(b, 0),
+            runningSteps: Self.u24BE(b, 3),
+            calorie: Self.u24BE(b, 6),
+            walkDistance: Self.u24BE(b, 9),
+            sportDurationMin: Self.u16BE(b, 12)
+        )
+        return true
+    }
+
+    private static func u24BE(_ b: [UInt8], _ o: Int) -> Int {
+        (Int(b[o]) << 16) | (Int(b[o + 1]) << 8) | Int(b[o + 2])
+    }
+
+    private static func u16BE(_ b: [UInt8], _ o: Int) -> Int {
+        (Int(b[o]) << 8) | Int(b[o + 1])
+    }
+}
+
+// MARK: - 步数明细（opcode 67，对应 ReadDetailSportDataRsp）
+// 首包 [0]&0xFF == 0xF0 → 初始化（[2]==1 表示卡路里 ×10 标志）；== 0xFF → 无数据
+// 数据包：[0] BCD 年(+2000)  [1] BCD 月  [2] BCD 日  [3] 段号(0..95)  [4] 分片序号  [5] 总包数
+//        [6..11]：calorie=LE16([6],[7])、steps=LE16([8],[9])、distance=LE16([10],[11])
+// 结束：[4] == [5]-1
+struct StepsDetailParser: ResponseParser {
+    struct Segment {
+        /// 段号 0..95（15 分钟段）
+        var timeIndex: Int
+        var steps: Int
+        /// 卡路里（已按标志 ×10 还原，与官方算法一致；单位语义待真机对照）
+        var calorie: Int
+        /// 距离（米）
+        var distanceMeters: Int
+    }
+
+    private(set) var segments: [Segment] = []
+    private var packetIndex = 0
+    private var calorieX10 = false
+    private var finished = false
+
+    mutating func feed(_ packet: Data) -> Bool {
+        guard !finished else { return true }
+        let b = Array(packet)
+        guard !b.isEmpty else {
+            finished = true
+            return true
+        }
+        let tag = Int(b[0])
+
+        if packetIndex == 0 {
+            if tag == 0xFF {
+                finished = true
+                return true
+            }
+            if tag == 0xF0 {
+                calorieX10 = b.count > 2 && Int(b[2]) == 1
+                packetIndex += 1
+                return false
+            }
+        } else if tag == 0xFF {
+            // 中途终止符
+            finished = true
+            return true
+        }
+
+        guard b.count >= 12 else {
+            finished = true
+            return true
+        }
+        let cal = Int(b[6]) | (Int(b[7]) << 8)
+        segments.append(Segment(
+            timeIndex: Int(Int8(bitPattern: b[3])),
+            steps: Int(b[8]) | (Int(b[9]) << 8),
+            calorie: calorieX10 ? cal * 10 : cal,
+            distanceMeters: Int(b[10]) | (Int(b[11]) << 8)
+        ))
+        packetIndex += 1
+        if Int(b[4]) == Int(b[5]) - 1 {
+            finished = true
+            return true
+        }
+        return false
+    }
+}

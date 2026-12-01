@@ -3,16 +3,23 @@ import Foundation
 // MARK: - 同步数据模型
 
 /// 单日心率：5 分钟栅格，288 槽（24h × 60 / 5min），0 = 无数据
-struct DayHeartRateData {
+struct DayHeartRateData: Codable {
     var dayOffset: Int
     var intervalMinutes: Int
     var slots: [Int]
 }
 
 /// 单日 HRV：288 槽，单位毫秒，0 = 无数据
-struct DayHRVData {
+struct DayHRVData: Codable {
     var dayOffset: Int
     var slots: [Int]
+}
+
+/// 带时刻的单点样本（血氧/压力/体温等）：minute = 当日第几分钟，value = 数值
+struct TimedValue: Codable, Identifiable {
+    var id: Int { minute }
+    var minute: Int
+    var value: Double
 }
 
 /// 睡眠 15 分钟段原始数据（opcode 68 路径 A，对应 BleSleepDetails）
@@ -27,8 +34,8 @@ struct SleepSegmentData {
     var quality: Int
 }
 
-/// 睡眠分期
-enum SleepStage {
+/// 睡眠分期（String 原始值，保证持久化解码稳定）
+enum SleepStage: String, Codable {
     case deep
     case light
     case awake
@@ -36,7 +43,7 @@ enum SleepStage {
 }
 
 /// 合并后的连续睡眠块
-struct SleepBlock {
+struct SleepBlock: Codable {
     var start: Date
     var end: Date
     var stage: SleepStage
@@ -44,7 +51,7 @@ struct SleepBlock {
     var duration: TimeInterval { end.timeIntervalSince(start) }
 }
 
-/// 单日汇总：写 HealthKit / 上传 Intervals.icu 的输入
+/// 单日汇总：写 HealthKit / 上传 Intervals.icu / UI 展示的输入
 struct DaySummary {
     var dayOffset: Int
     /// 本地 0 点
@@ -53,6 +60,16 @@ struct DaySummary {
     var hrv: DayHRVData?
     var sleepBlocks: [SleepBlock]
     var battery: Int?
+    /// 当日总步数（今日步数 opcode 72 或明细求和）
+    var steps: Int?
+    /// 15 分钟步数段（96 槽，来自 opcode 67）
+    var stepSlots: [Int]?
+    /// 血氧样本（历史曲线待下一批接入大数据通道）
+    var spo2: [TimedValue]
+    /// 压力样本（opcode 20）
+    var pressure: [TimedValue]
+    /// 体温样本（历史曲线待下一批接入大数据通道）
+    var temperature: [TimedValue]
 
     /// 睡眠总秒数（不含清醒段）
     var sleepingSeconds: Int {
@@ -60,6 +77,20 @@ struct DaySummary {
             b.stage == .awake ? acc : acc + b.duration
         }
         return Int(s.rounded())
+    }
+
+    /// 各分期时长（分钟）：深睡 / 浅睡 / 清醒
+    var sleepStageMinutes: (deep: Int, light: Int, awake: Int) {
+        var deep = 0.0, light = 0.0, awake = 0.0
+        for b in sleepBlocks {
+            switch b.stage {
+            case .deep: deep += b.duration
+            case .light: light += b.duration
+            case .awake: awake += b.duration
+            case .unspecified: light += b.duration
+            }
+        }
+        return (Int((deep / 60).rounded()), Int((light / 60).rounded()), Int((awake / 60).rounded()))
     }
 
     /// 睡眠窗口内平均心率
@@ -90,11 +121,52 @@ struct DaySummary {
         return vals.min()
     }
 
+    /// 步数总数（优先取"今日步数"，否则明细求和）
+    var stepTotal: Int? {
+        if let steps = steps { return steps }
+        guard let slots = stepSlots else { return nil }
+        return slots.reduce(0, +)
+    }
+
+    /// 压力均值
+    var pressureAvg: Double? {
+        let vals = pressure.map(\.value).filter { $0 > 0 }
+        guard !vals.isEmpty else { return nil }
+        return vals.reduce(0, +) / Double(vals.count)
+    }
+
     /// Intervals.icu wellness 日期字段（yyyy-MM-dd，本地日期）
     var wellnessDate: String {
+        DaySummary.dateFormatter.string(from: dayStart)
+    }
+
+    static let dateFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
         f.timeZone = TimeZone.current
-        return f.string(from: dayStart)
+        return f
+    }()
+}
+
+// MARK: - 持久化编解码（宽容解码：旧版本 JSON 缺字段给默认值，避免整体解码失败）
+extension DaySummary: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case dayOffset, dayStart, heartRate, hrv, sleepBlocks, battery
+        case steps, stepSlots, spo2, pressure, temperature
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dayOffset = try c.decode(Int.self, forKey: .dayOffset)
+        dayStart = try c.decode(Date.self, forKey: .dayStart)
+        heartRate = try c.decodeIfPresent(DayHeartRateData.self, forKey: .heartRate)
+        hrv = try c.decodeIfPresent(DayHRVData.self, forKey: .hrv)
+        sleepBlocks = try c.decodeIfPresent([SleepBlock].self, forKey: .sleepBlocks) ?? []
+        battery = try c.decodeIfPresent(Int.self, forKey: .battery)
+        steps = try c.decodeIfPresent(Int.self, forKey: .steps)
+        stepSlots = try c.decodeIfPresent([Int].self, forKey: .stepSlots)
+        spo2 = try c.decodeIfPresent([TimedValue].self, forKey: .spo2) ?? []
+        pressure = try c.decodeIfPresent([TimedValue].self, forKey: .pressure) ?? []
+        temperature = try c.decodeIfPresent([TimedValue].self, forKey: .temperature) ?? []
     }
 }
