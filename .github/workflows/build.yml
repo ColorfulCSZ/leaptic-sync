@@ -12,6 +12,8 @@ on:
 jobs:
   build:
     runs-on: macos-latest
+    permissions:
+      contents: write          # 创建 Release + 回写 source/apps.json
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -48,3 +50,29 @@ jobs:
         with:
           name: Leaptic-IPA
           path: Leaptic.ipa
+
+      # 更新源（SideStore / AltStore）：发布 Release 并回写 source/apps.json
+      # 源地址：https://raw.githubusercontent.com/ColorfulCSZ/leaptic-sync/main/source/apps.json
+      # IPA 固定走 releases/latest/download/Leaptic.ipa（永远指向最新版）
+      - name: 发布到更新源
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BASE=$(grep MARKETING_VERSION project.yml | sed 's/.*"\(.*\)"/\1/')
+          VERSION="${BASE}.${GITHUB_RUN_NUMBER}"
+          DATE=$(date -u +%Y-%m-%d)
+          SIZE=$(stat -f%z Leaptic.ipa)
+          echo "发布 v${VERSION}（${SIZE} 字节）"
+          gh release create "v${VERSION}" Leaptic.ipa \
+            --title "v${VERSION}" \
+            --notes "CI 自动构建 ${GITHUB_SHA:0:7}（SideStore / AltStore 从源更新）"
+          jq --arg v "$VERSION" --arg d "$DATE" --argjson s "$SIZE" '
+            .apps[0].version = $v | .apps[0].versionDate = $d | .apps[0].size = $s |
+            .apps[0].versions[0].version = $v | .apps[0].versions[0].versionDate = $d | .apps[0].versions[0].size = $s' \
+            source/apps.json > /tmp/apps.json
+          mv /tmp/apps.json source/apps.json
+          git add source/apps.json
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "chore: 更新源版本 v${VERSION} [skip ci]"
+          git push
