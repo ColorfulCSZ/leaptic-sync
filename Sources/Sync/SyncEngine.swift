@@ -22,7 +22,7 @@ final class SyncEngine: ObservableObject {
     let ble = BLESession()
     private lazy var commands = CommandClient(ble: ble)
     private let health = HealthKitWriter()
-    private let store = LocalStore()
+    private var store = LocalStore()
     private var started = false
 
     /// 启动：接线回调、请求健康授权、启动 BLE
@@ -60,8 +60,9 @@ final class SyncEngine: ObservableObject {
                 .setTime,
                 payload: FrameCodec.setTimePayload(),
                 timeout: 3,
-                optionalResponse: true
-            ) { AckParser() }
+                optionalResponse: true,
+                makeParser: { AckParser() }
+            )
 
             // 3. 数据分布：判断哪些 dayOffset 有数据
             phase = .syncing("查询数据分布…")
@@ -166,11 +167,11 @@ final class SyncEngine: ObservableObject {
 
         for seg in prevEveningSegments where seg.timeIndex >= 71 {
             let base = prevStart.addingTimeInterval(TimeInterval(seg.timeIndex) * 900)
-            blocks.append(contentsOf: blocks(for: seg, base: base))
+            blocks.append(contentsOf: makeBlocks(for: seg, base: base))
         }
         for seg in todaySegments where seg.timeIndex <= 71 {
             let base = dayStart.addingTimeInterval(TimeInterval(seg.timeIndex) * 900)
-            blocks.append(contentsOf: blocks(for: seg, base: base))
+            blocks.append(contentsOf: makeBlocks(for: seg, base: base))
         }
 
         blocks.sort { $0.start < $1.start }
@@ -178,7 +179,7 @@ final class SyncEngine: ObservableObject {
     }
 
     /// 单段 → 睡眠块（分期语义待 Phase 3 真机校验，见规格 §7）
-    private static func blocks(for seg: SleepSegmentData, base: Date) -> [SleepBlock] {
+    private static func makeBlocks(for seg: SleepSegmentData, base: Date) -> [SleepBlock] {
         guard seg.kind >= 1, seg.kind <= 6, seg.durationMin > 0 else { return [] }
         let dur = TimeInterval(min(seg.durationMin, 15)) * 60
         var start = base
