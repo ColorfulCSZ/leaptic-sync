@@ -21,12 +21,6 @@ final class CommandClient {
     private let ble: BLESession
     private let maxRetry = 2
 
-    /// 原始字节响应命令：首字节是数据而非分片序号，不能按 opcode|0x80 判错
-    /// （如压力记录首字节是时间戳低字节，可能撞上错误标志值）
-    private static let rawResponseOpcodes: Set<RingOpcode> = [
-        .dataDistribution, .pressureHistory, .stepsToday,
-    ]
-
     init(ble: BLESession) {
         self.ble = ble
     }
@@ -72,19 +66,25 @@ final class CommandClient {
         let gate = ResumeGate()
 
         return try await withCheckedThrowingContinuation { continuation in
-            // 通知数据 → 喂解析器；解析完成则结束本次命令
+            // 通知数据 → 帧壳剥离 → 按 opcode 过滤 → 喂解析器；解析完成则结束本次命令。
+            // 每条通知是 16 字节帧：[0]=opcode|错误位 [1..14]=14 字节载荷 [15]=校验和
+            // （真机实测 + QCDataParser.parserAndDispatchNotifyData：copyOfRange(bArr, 1, len-1) 剥壳）
             ble.onNotification = { [weak self] data in
                 guard let self = self else { return }
-                // 错误应答：首字节 == opcode|0x80（原始字节响应命令除外，见规格 §2.2）
-                if !Self.rawResponseOpcodes.contains(opcode),
-                   let first = data.first, first == (opcode.rawValue | 0x80) {
+                guard data.count == 16 else { return } // 非标准帧，丢弃
+                let bytes = [UInt8](data)
+                let rawOpcode = bytes[0]
+                // 设备推送（0x2F/0x72/0x73 等）与上一条命令的迟到应答：opcode 不匹配，丢弃
+                guard (rawOpcode & 0x7F) == opcode.rawValue else { return }
+                // 错误应答：opcode 位置 0x80 错误位，错误码在载荷首字节
+                if rawOpcode & 0x80 != 0 {
                     gate.runOnce {
                         self.ble.onNotification = nil
-                        continuation.resume(throwing: CommandError.deviceError(first))
+                        continuation.resume(throwing: CommandError.deviceError(bytes[1]))
                     }
                     return
                 }
-                if box.parser.feed(data) {
+                if box.parser.feed(Array(bytes[1...14])) {
                     gate.runOnce {
                         self.ble.onNotification = nil
                         continuation.resume(returning: box.parser)
