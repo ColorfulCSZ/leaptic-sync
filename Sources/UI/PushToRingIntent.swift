@@ -17,7 +17,7 @@ struct PushToRingIntent: AppIntent {
     var text: String
 
     func perform() async throws -> some IntentResult {
-        guard let engine = SyncEngine.active else {
+        guard let engine = await MainActor.run(body: { SyncEngine.active }) else {
             throw NSError(
                 domain: "PushToRing", code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "请先打开 Leaptic App 一次再使用此指令"]

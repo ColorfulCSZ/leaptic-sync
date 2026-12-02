@@ -34,8 +34,8 @@ final class CallMonitor: NSObject {
 
 extension CallMonitor: CXCallObserverDelegate {
     func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
-        // 响铃：非本机拨出的通话开始
-        guard call.hasStarted, !call.isOutgoing else { return }
+        // 响铃：非本机拨出、尚未接通、未结束 = 振铃中
+        guard !call.isOutgoing, !call.hasConnected, !call.hasEnded else { return }
         Task { @MainActor in
             // 号码拿不到（iOS 隐私限制），推默认数字让戒指按来电处理
             try? await SyncEngine.active?.pushMessage(type: .call, text: "10000")
