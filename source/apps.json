@@ -13,19 +13,19 @@
       "iconURL": "https://cdn.jsdelivr.net/gh/ColorfulCSZ/leaptic-sync@main/source/icon.png",
       "tintColor": "4F46E5",
       "beta": false,
-      "version": "0.2.1.24",
-      "versionDate": "2026-12-02T11:05:39.0000000Z",
+      "version": "0.2.1.27",
+      "versionDate": "2026-12-02T11:22:57.0000000Z",
       "versionDescription": "界面精简改版（参考 Apple 健康）：健康页概览卡片网格 + 迷你曲线，设置并入设备页（双 Tab）；新增闹钟管理。",
       "downloadURL": "https://github.com/ColorfulCSZ/leaptic-sync/releases/latest/download/Leaptic.ipa",
-      "size": 564269,
+      "size": 591441,
       "versions": [
         {
-          "version": "0.2.1.24",
-          "date": "2026-12-02T11:05:39.0000000Z",
-          "versionDate": "2026-12-02T11:05:39.0000000Z",
+          "version": "0.2.1.27",
+          "date": "2026-12-02T11:22:57.0000000Z",
+          "versionDate": "2026-12-02T11:22:57.0000000Z",
           "localizedDescription": "血氧 / 体温正式接入：健康页卡片显示曲线、均值、最高/最低，详情页支持日/周/月；数据写入 Apple 健康（血氧与体温）。真机验证数值：血氧 96-99%、体温 36.5-36.8℃。",
           "downloadURL": "https://github.com/ColorfulCSZ/leaptic-sync/releases/latest/download/Leaptic.ipa",
-          "size": 564269,
+          "size": 591441,
           "minOSVersion": "16.0",
           "maxOSVersion": "99.0"
         }
