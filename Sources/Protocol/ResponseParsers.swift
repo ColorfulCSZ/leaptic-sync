@@ -292,6 +292,33 @@ struct BatteryParser: ResponseParser {
     }
 }
 
+// MARK: - 闹钟（opcode 36，对应 ReadAlarmRsp）
+// 单包响应：[0]=索引 [1]=开关 [2]=时(BCD) [3]=分(BCD) [4..10]=7 个星期开关字节
+// weekMask bit i = [4+i]（AlarmEntity.enableTheWeek 索引；bit0=周一待真机核对）
+struct AlarmParser: ResponseParser {
+    private(set) var result: RingAlarm?
+    private var finished = false
+
+    mutating func feed(_ packet: Data) -> Bool {
+        guard !finished else { return true }
+        finished = true
+        let b = Array(packet)
+        guard b.count >= 11 else { return true }
+        var mask: UInt8 = 0
+        for i in 0..<7 where b[4 + i] != 0 {
+            mask |= UInt8(1 << i)
+        }
+        result = RingAlarm(
+            index: Int(b[0]),
+            enabled: b[1] != 0,
+            hour: FrameCodec.bcd(b[2]),
+            minute: FrameCodec.bcd(b[3]),
+            weekMask: mask
+        )
+        return true
+    }
+}
+
 // MARK: - 通用 ACK（校时等命令的简单应答）
 struct AckParser: ResponseParser {
     private var finished = false

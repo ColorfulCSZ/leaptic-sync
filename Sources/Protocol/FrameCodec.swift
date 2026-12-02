@@ -39,6 +39,8 @@ enum RingOpcode: UInt8 {
     case battery = 3            // 电量
     case setPhoneOS = 4         // 设置手机 OS
     case bindSuccess = 16       // 绑定成功（真机验证需要时才发）
+    case setAlarm = 35          // 写闹钟
+    case readAlarm = 36         // 读闹钟（按索引）
     case heartRateHistory = 21  // 读心率历史
     case heartRateSetting = 22  // 心率监测开关/间隔（MixtureReq）
     case realTimeHeartRate = 30 // 实时心率
@@ -142,7 +144,34 @@ enum FrameCodec {
         [0x55, 0xAA]
     }
 
+    // MARK: 闹钟
+
+    /// 读闹钟（opcode 36，ReadAlarmReq）：1 字节闹钟索引
+    static func readAlarmPayload(index: Int) -> [UInt8] {
+        [UInt8(clamping: index)]
+    }
+
+    /// 写闹钟（opcode 35，SetAlarmReq）：与 ReadAlarmRsp 同构
+    /// [索引, 开关, 时(BCD), 分(BCD), 7×星期开关(0/1，bit0=周一)]
+    static func setAlarmPayload(_ alarm: RingAlarm) -> [UInt8] {
+        var p: [UInt8] = [
+            UInt8(clamping: alarm.index),
+            alarm.enabled ? 1 : 0,
+            toBCD(alarm.hour),
+            toBCD(alarm.minute),
+        ]
+        for i in 0..<7 {
+            p.append((alarm.weekMask >> UInt8(i)) & 1 == 1 ? 1 : 0)
+        }
+        return p
+    }
+
     // MARK: 字节工具
+
+    /// 十进制 → BCD（如 26 → 0x26）
+    static func toBCD(_ v: Int) -> UInt8 {
+        UInt8(((v / 10) << 4) | (v % 10))
+    }
 
     static func le32(_ v: UInt32) -> [UInt8] {
         [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 24) & 0xFF)]

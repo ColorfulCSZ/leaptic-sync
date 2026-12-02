@@ -188,3 +188,33 @@ extension DaySummary: Codable {
         try c.encode(temperature, forKey: .temperature)
     }
 }
+
+// MARK: - 闹钟（opcode 36 读 / 35 写，对应 AlarmEntity）
+
+/// 戒指闹钟。weekMask：bit0..6 = 周一..周日
+///（排列依据 ReadAlarmRsp 的 bArr[4+i] 与 AlarmEntity.enableTheWeek(i)，星期起始待真机核对）
+struct RingAlarm: Identifiable, Equatable {
+    var index: Int
+    var enabled: Bool
+    var hour: Int
+    var minute: Int
+    var weekMask: UInt8
+
+    var id: Int { index }
+
+    /// 重复描述："仅一次 / 每天 / 工作日 / 周末 / 周X、周Y"
+    var repeatText: String {
+        if weekMask == 0 { return "仅一次" }
+        if weekMask == 0x7F { return "每天" }
+        if weekMask == 0b0011111 { return "工作日" }
+        if weekMask == 0b1100000 { return "周末" }
+        let names = ["一", "二", "三", "四", "五", "六", "日"]
+        let days = (0..<7).filter { weekMask >> UInt8($0) & 1 == 1 }
+        return days.map { "周" + names[$0] }.joined(separator: "、")
+    }
+
+    /// 时间显示（07:05）
+    var timeText: String {
+        String(format: "%02d:%02d", hour, minute)
+    }
+}

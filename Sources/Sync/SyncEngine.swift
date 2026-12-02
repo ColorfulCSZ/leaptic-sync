@@ -340,6 +340,76 @@ final class SyncEngine: ObservableObject {
         actionMessage = "已发送找设备指令（戒指应震动）"
     }
 
+    // MARK: - 闹钟（opcode 36 读 / 35 写）
+
+    enum AlarmError: Error, LocalizedError {
+        case busy
+        case notConnected
+        case unsupported
+
+        var errorDescription: String? {
+            switch self {
+            case .busy: return "有命令正在执行，稍后再试"
+            case .notConnected: return "戒指未连接"
+            case .unsupported: return "设备不支持闹钟命令或读取失败"
+            }
+        }
+    }
+
+    /// 读戒指闹钟：按索引 0..<8 逐个读（opcode 36），设备报错/无应答即停。
+    /// 空槽位会被设备回全零记录，由调用方过滤。
+    func readAlarms() async throws -> [RingAlarm] {
+        guard !commandBusy else { throw AlarmError.busy }
+        guard ble.isReady else { throw AlarmError.notConnected }
+        commandBusy = true
+        defer { commandBusy = false }
+
+        var out: [RingAlarm] = []
+        var firstError: Error?
+        for index in 0..<8 {
+            do {
+                let parser = try await commands.execute(
+                    .readAlarm,
+                    payload: FrameCodec.readAlarmPayload(index: index),
+                    timeout: 2,
+                    makeParser: { AlarmParser() }
+                )
+                if let alarm = parser.result {
+                    out.append(alarm)
+                }
+            } catch let error as CommandClient.CommandError {
+                // 首槽即设备错误（如 0xEE）→ 不支持；后续槽报错视为槽位越界，正常结束
+                if index == 0, case .deviceError = error {
+                    throw AlarmError.unsupported
+                }
+                firstError = error
+                break
+            } catch {
+                firstError = error
+                break
+            }
+        }
+        if out.isEmpty, let error = firstError {
+            if error is CommandClient.CommandError { throw AlarmError.unsupported }
+            throw error
+        }
+        return out
+    }
+
+    /// 写一个闹钟槽位（opcode 35）。删除语义 = 写成"关闭 + 清空"
+    func saveAlarm(_ alarm: RingAlarm) async throws {
+        guard !commandBusy else { throw AlarmError.busy }
+        guard ble.isReady else { throw AlarmError.notConnected }
+        commandBusy = true
+        defer { commandBusy = false }
+        _ = try await commands.execute(
+            .setAlarm,
+            payload: FrameCodec.setAlarmPayload(alarm),
+            timeout: 3,
+            makeParser: { AckParser() }
+        )
+    }
+
     // MARK: - 步数 / 压力
 
     /// 明细段 → 96 个 15 分钟槽

@@ -69,6 +69,14 @@ struct DeviceView: View {
                         .foregroundColor(.secondary)
                 }
 
+                Section("闹钟") {
+                    NavigationLink {
+                        AlarmView()
+                    } label: {
+                        Label("闹钟管理", systemImage: "alarm")
+                    }
+                }
+
                 Section("找设备") {
                     Button {
                         Task { await engine.findDevice() }
