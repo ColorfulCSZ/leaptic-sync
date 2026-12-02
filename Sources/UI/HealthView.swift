@@ -3,8 +3,9 @@ import SwiftUI
 import Charts
 
 // MARK: - 健康面板
-// 日期切换 + 指标卡片（静息心率 / HRV / 睡眠 / 步数 / 压力 / 血氧·体温占位）+ 7 天趋势
-// 图表用 Swift Charts（iOS 16 LineMark / BarMark）；睡眠分期为自绘横条（跨午夜时间轴）
+// 日期切换 + 指标卡片（心率 / 静息心率 / HRV / 睡眠 / 压力 / 血氧·体温占位）+ 7 天趋势
+// 卡片可点进 MetricDetailView（日/周/月详情）；图表用 Swift Charts（iOS 16）
+// 睡眠分期为自绘横条（跨午夜时间轴）；步数仅同步落盘（写 HealthKit），不在 UI 展示
 struct HealthView: View {
     @EnvironmentObject var engine: SyncEngine
 
@@ -31,6 +32,7 @@ struct HealthView: View {
                 .padding()
             }
             .navigationTitle("健康")
+            .navigationDestination(for: MetricDetail.self) { MetricDetailView(metric: $0) }
         }
     }
 
@@ -137,15 +139,15 @@ struct HealthView: View {
         return day.formatted(date: .abbreviated, time: .omitted)
     }
 
-    // MARK: 当日卡片
+    // MARK: 当日卡片（点卡片进详情）
 
     @ViewBuilder
     private func dayCards(_ s: DaySummary) -> some View {
-        // 静息心率
-        HealthCard(title: "静息心率",
-                   value: s.restingHR.map { "\($0) bpm" } ?? "—") {
-            if let hr = s.heartRate {
-                let points = Self.hrPoints(hr, dayStart: s.dayStart)
+        // 心率：全天曲线 + 均值/最高/最低（与静息心率是两个指标）
+        detailLink(.heartRate) {
+            HealthCard(title: "心率",
+                       value: s.hrStats.map { String(format: "%.0f bpm", $0.avg) } ?? "—") {
+                let points = s.heartRate.map { Self.hrPoints($0, dayStart: s.dayStart) } ?? []
                 if points.isEmpty {
                     NoDataText()
                 } else {
@@ -158,100 +160,142 @@ struct HealthView: View {
                     .chartYAxis(.hidden)
                     .frame(height: 110)
                 }
-            } else {
-                NoDataText()
+                if let st = s.hrStats {
+                    Text("最高 \(st.max) · 最低 \(st.min) · 均值 \(String(format: "%.0f", st.avg)) bpm（采集间隔 \(hrIntervalMinutes) 分钟）")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
             }
-            Text("当前采集间隔 \(hrIntervalMinutes) 分钟（在设置里改；HRV 跟随心率监测开关）")
-                .font(.caption2)
-                .foregroundColor(.secondary)
+        }
+
+        // 静息心率：单独卡片（Apple 健康口径：睡眠期心率均值）
+        detailLink(.restingHR) {
+            HealthCard(title: "静息心率",
+                       value: s.restingHR.map { "\($0) bpm" } ?? "—") {
+                let pts = trendDays.compactMap { d in
+                    d.restingHR.map { ChartPoint(id: d.dayOffset, date: d.dayStart, value: Double($0)) }
+                }
+                if pts.count >= 2 {
+                    Chart(pts) { p in
+                        LineMark(x: .value("日", p.date), y: .value("bpm", p.value))
+                            .foregroundStyle(.pink)
+                            .interpolationMethod(.monotone)
+                        PointMark(x: .value("日", p.date), y: .value("bpm", p.value))
+                            .foregroundStyle(.pink)
+                    }
+                    .chartXAxis(.hidden)
+                    .chartYAxis(.hidden)
+                    .frame(height: 60)
+                }
+                Text("口径：睡眠期心率均值（无睡眠时取全天最低滑动均值）；曲线为近 7 天")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
         }
 
         // HRV
-        HealthCard(title: "HRV（SDNN）",
-                   value: s.avgHRV.map { String(format: "%.0f ms", $0) } ?? "—") {
-            if let hrv = s.hrv {
-                let points = Self.hrvPoints(hrv, dayStart: s.dayStart)
+        detailLink(.hrv) {
+            HealthCard(title: "HRV（SDNN）",
+                       value: s.avgHRV.map { String(format: "%.0f ms", $0) } ?? "—") {
+                if let hrv = s.hrv {
+                    let points = Self.hrvPoints(hrv, dayStart: s.dayStart)
+                    if points.isEmpty {
+                        NoDataText()
+                    } else {
+                        Chart(points) { p in
+                            LineMark(x: .value("时间", p.date), y: .value("ms", p.value))
+                                .foregroundStyle(.purple)
+                                .interpolationMethod(.monotone)
+                        }
+                        .chartXAxis(.hidden)
+                        .chartYAxis(.hidden)
+                        .frame(height: 110)
+                        let vals = hrv.slots.filter { $0 > 0 }
+                        if let mx = vals.max(), let mn = vals.min() {
+                            Text("最高 \(mx) · 最低 \(mn) ms")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                } else {
+                    NoDataText()
+                }
+            }
+        }
+
+        // 睡眠
+        detailLink(.sleep) {
+            HealthCard(title: "睡眠",
+                       value: s.sleepingSeconds > 0 ? Self.durationText(s.sleepingSeconds) : "—") {
+                if s.sleepBlocks.isEmpty {
+                    NoDataText()
+                } else {
+                    SleepStageBar(blocks: s.sleepBlocks)
+                    let m = s.sleepStageMinutes
+                    Text("深睡 \(m.deep) 分 · 浅睡 \(m.light) 分 · REM \(m.rem) 分 · 清醒 \(m.awake) 分")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    if let start = s.sleepBlocks.map(\.start).min(),
+                       let end = s.sleepBlocks.map(\.end).max() {
+                        Text("入睡 \(start.formatted(date: .omitted, time: .shortened)) · 醒来 \(end.formatted(date: .omitted, time: .shortened))")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+        }
+
+        // 压力
+        detailLink(.stress) {
+            HealthCard(title: "压力",
+                       value: s.pressureAvg.map { String(format: "%.0f", $0) } ?? "—") {
+                let points = s.pressure.map {
+                    ChartPoint(id: $0.minute,
+                               date: s.dayStart.addingTimeInterval(TimeInterval($0.minute * 60)),
+                               value: $0.value)
+                }
                 if points.isEmpty {
                     NoDataText()
                 } else {
                     Chart(points) { p in
-                        LineMark(x: .value("时间", p.date), y: .value("ms", p.value))
-                            .foregroundStyle(.purple)
+                        LineMark(x: .value("时间", p.date), y: .value("压力", p.value))
+                            .foregroundStyle(.orange)
                             .interpolationMethod(.monotone)
                     }
                     .chartXAxis(.hidden)
                     .chartYAxis(.hidden)
                     .frame(height: 110)
+                    let vals = s.pressure.map(\.value)
+                    if let mx = vals.max(), let mn = vals.min() {
+                        Text("最高 \(String(format: "%.0f", mx)) · 最低 \(String(format: "%.0f", mn))")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
                 }
-            } else {
-                NoDataText()
             }
         }
 
-        // 睡眠
-        HealthCard(title: "睡眠",
-                   value: s.sleepingSeconds > 0 ? Self.durationText(s.sleepingSeconds) : "—") {
-            if s.sleepBlocks.isEmpty {
-                NoDataText()
-            } else {
-                SleepStageBar(blocks: s.sleepBlocks)
-                let m = s.sleepStageMinutes
-                Text("深睡 \(m.deep) 分 · 浅睡 \(m.light) 分 · REM \(m.rem) 分 · 清醒 \(m.awake) 分")
+        // 血氧 / 体温：历史曲线走大数据通道，真机验证后接入（详情页已就绪，数据到位即显示）
+        detailLink(.spo2) {
+            HealthCard(title: "血氧", value: "—") {
+                Text("历史曲线待接入（需真机验证大数据通道）；监测开关已在设置页生效。")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
         }
-
-        // 步数
-        HealthCard(title: "步数",
-                   value: s.stepTotal.map { "\($0.formatted()) 步" } ?? "—") {
-            let hourly = Self.hourlySteps(s)
-            if hourly.contains(where: { $0.value > 0 }) {
-                Chart(hourly) { p in
-                    BarMark(x: .value("时间", p.date), y: .value("步", p.value))
-                        .foregroundStyle(.green)
-                }
-                .chartXAxis(.hidden)
-                .chartYAxis(.hidden)
-                .frame(height: 110)
-            } else {
-                NoDataText()
+        detailLink(.temperature) {
+            HealthCard(title: "体温", value: "—") {
+                Text("历史曲线待接入（需真机验证大数据通道）；监测开关已在设置页生效。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
         }
+    }
 
-        // 压力
-        HealthCard(title: "压力",
-                   value: s.pressureAvg.map { String(format: "%.0f", $0) } ?? "—") {
-            let points = s.pressure.map {
-                ChartPoint(id: $0.minute,
-                           date: s.dayStart.addingTimeInterval(TimeInterval($0.minute * 60)),
-                           value: $0.value)
-            }
-            if points.isEmpty {
-                NoDataText()
-            } else {
-                Chart(points) { p in
-                    LineMark(x: .value("时间", p.date), y: .value("压力", p.value))
-                        .foregroundStyle(.orange)
-                        .interpolationMethod(.monotone)
-                }
-                .chartXAxis(.hidden)
-                .chartYAxis(.hidden)
-                .frame(height: 110)
-            }
-        }
-
-        // 血氧 / 体温：历史曲线走大数据通道，下一批接入
-        HealthCard(title: "血氧", value: "—") {
-            Text("历史曲线待下一批（需真机验证大数据通道）；监测开关已在设置页生效。")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        }
-        HealthCard(title: "体温", value: "—") {
-            Text("历史曲线待下一批（需真机验证大数据通道）；监测开关已在设置页生效。")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        }
+    private func detailLink<Content: View>(_ metric: MetricDetail,
+                                           @ViewBuilder content: () -> Content) -> some View {
+        NavigationLink(value: metric) { content() }
+            .buttonStyle(.plain)
     }
 
     private var emptyDay: some View {
@@ -261,7 +305,7 @@ struct HealthView: View {
                 .foregroundColor(.secondary)
             Text("当日暂无数据")
                 .font(.headline)
-            Text("点上方\"立即同步\"，从戒指拉取心率 / HRV / 睡眠 / 步数 / 压力；连上戒指后也会自动同步。")
+            Text("点上方\"立即同步\"，从戒指拉取心率 / HRV / 睡眠 / 压力；连上戒指后也会自动同步。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -294,8 +338,8 @@ struct HealthView: View {
                     trendCard("睡眠(小时)", color: .blue, bars: days.map { d in
                         ChartPoint(id: d.dayOffset, date: d.dayStart, value: Double(d.sleepingSeconds) / 3600)
                     })
-                    trendCard("步数", color: .green, bars: days.map { d in
-                        ChartPoint(id: d.dayOffset, date: d.dayStart, value: Double(d.stepTotal ?? 0))
+                    trendCard("压力", color: .orange, points: days.compactMap { d in
+                        d.pressureAvg.map { ChartPoint(id: d.dayOffset, date: d.dayStart, value: $0) }
                     })
                 }
             }
@@ -371,25 +415,6 @@ struct HealthView: View {
                 id: i,
                 date: dayStart.addingTimeInterval(TimeInterval(i * 5 * 60)),
                 value: Double(v)
-            ))
-        }
-        return out
-    }
-
-    /// 96 个 15 分钟段 → 24 个小时柱
-    static func hourlySteps(_ s: DaySummary) -> [ChartPoint] {
-        guard let slots = s.stepSlots else { return [] }
-        var out: [ChartPoint] = []
-        for h in 0..<24 {
-            var sum = 0
-            for q in 0..<4 {
-                let idx = h * 4 + q
-                if idx < slots.count { sum += slots[idx] }
-            }
-            out.append(ChartPoint(
-                id: h,
-                date: s.dayStart.addingTimeInterval(TimeInterval(h * 3600)),
-                value: Double(sum)
             ))
         }
         return out

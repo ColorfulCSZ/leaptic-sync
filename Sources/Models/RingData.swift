@@ -105,18 +105,30 @@ struct DaySummary {
         return Double(vals.reduce(0, +)) / Double(vals.count)
     }
 
-    /// 静息心率（v1 近似：全天非零心率最小值，待 Phase 3 校准）
-    var restingHR: Int? {
+    /// 心率统计：全天非零槽的均值 / 最高 / 最低
+    var hrStats: (avg: Double, max: Int, min: Int)? {
         guard let hr = heartRate else { return nil }
         let vals = hr.slots.filter { $0 > 0 }
-        return vals.min()
+        guard let mx = vals.max(), let mn = vals.min() else { return nil }
+        return (Double(vals.reduce(0, +)) / Double(vals.count), mx, mn)
     }
 
-    /// 步数总数（优先取"今日步数"，否则明细求和）
-    var stepTotal: Int? {
-        if let steps = steps { return steps }
-        guard let slots = stepSlots else { return nil }
-        return slots.reduce(0, +)
+    /// 静息心率（参考 Apple 健康口径）：优先取睡眠窗口内心率均值；
+    /// 无睡眠数据时取全天最低的 3 点滑动均值（平滑掉单点噪声），再退化为全天最低值
+    var restingHR: Int? {
+        if let v = avgSleepingHR { return Int(v.rounded()) }
+        guard let hr = heartRate else { return nil }
+        var best: Double?
+        if hr.slots.count >= 3 {
+            for i in 0...(hr.slots.count - 3) {
+                let w = [hr.slots[i], hr.slots[i + 1], hr.slots[i + 2]]
+                guard w.allSatisfy({ $0 > 0 }) else { continue }
+                let avg = Double(w.reduce(0, +)) / 3
+                if best == nil || avg < best! { best = avg }
+            }
+        }
+        if let best { return Int(best.rounded()) }
+        return hr.slots.filter { $0 > 0 }.min()
     }
 
     /// 压力均值
