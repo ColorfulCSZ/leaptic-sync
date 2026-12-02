@@ -7,6 +7,9 @@ import UIKit
 // 然后本地落盘 + 写 Apple 健康 + 上传 Intervals.icu。命令严格串行（逐条 await）。
 @MainActor
 final class SyncEngine: ObservableObject {
+    /// AppIntent / 快捷指令等非 SwiftUI 入口拿当前实例（start() 时置位）
+    static var active: SyncEngine?
+
     enum Phase: Equatable {
         case idle
         case syncing(String)
@@ -40,6 +43,7 @@ final class SyncEngine: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
+        Self.active = self
         records = recordStore.load()
         ble.onStateChange = { [weak self] s in
             Task { @MainActor in
@@ -408,6 +412,26 @@ final class SyncEngine: ObservableObject {
             timeout: 3,
             makeParser: { AckParser() }
         )
+    }
+
+    // MARK: - 消息推送（opcode 114，NO_ACK，jadx PushMsgUintReq / RingBleRemindersPush）
+
+    /// 推送一条消息到戒指（自动分包，每帧 ≤11 字节文本）。
+    /// 无应答命令：只写不监听；与同步互斥（commandBusy）防 onNotification 冲突。
+    func pushMessage(type: FrameCodec.PushMsgType, text: String) async throws {
+        guard !commandBusy else { throw AlarmError.busy }
+        guard ble.isReady else { throw AlarmError.notConnected }
+        commandBusy = true
+        defer { commandBusy = false }
+
+        let packets = FrameCodec.pushMessagePackets(type: type, text: text)
+        for (i, chunk) in packets.enumerated() {
+            let payload = FrameCodec.pushMessagePayload(
+                type: type, packetIndex: i + 1, totalPackets: packets.count, chunk: chunk)
+            try commands.sendNoAck(.pushMessage, payload: payload)
+            // 官方 App 连发帧之间有间隔；给 BLE 队列留出时间
+            try? await Task.sleep(nanoseconds: 30_000_000)
+        }
     }
 
     // MARK: - 步数 / 压力

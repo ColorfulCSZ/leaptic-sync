@@ -58,6 +58,7 @@ enum RingOpcode: UInt8 {
     case startHeartRate = 105   // 开始心率测量
     case stopHeartRate = 106    // 停止心率测量
     case userID = 124           // 用户 ID（真机验证需要时才发）
+    case pushMessage = 114      // 消息推送（PushMsgUintReq，NO_ACK）
 }
 
 enum FrameCodec {
@@ -142,6 +143,67 @@ enum FrameCodec {
     /// 找设备（opcode 80，FindDeviceReq）：payload 固定 [0x55, 0xAA]
     static func findDevicePayload() -> [UInt8] {
         [0x55, 0xAA]
+    }
+
+    // MARK: 消息推送（opcode 114，jadx PushMsgUintReq）
+
+    /// 消息类型（PushMsgUintReq TYPE_* 常量）
+    enum PushMsgType: UInt8, CaseIterable, Identifiable {
+        case call = 0        // 来电（文本用号码数字）
+        case sms = 1         // 短信
+        case qq = 2
+        case wechat = 3
+        case phoneAction = 4 // 电话动作（接听/挂断）
+        case facebook = 5
+        case whatsapp = 6
+        case twitter = 7
+        case skype = 8
+        case line = 9
+
+        var id: UInt8 { rawValue }
+
+        var displayName: String {
+            switch self {
+            case .call: return "来电"
+            case .sms: return "短信"
+            case .qq: return "QQ"
+            case .wechat: return "微信"
+            case .phoneAction: return "电话动作"
+            case .facebook: return "Facebook"
+            case .whatsapp: return "WhatsApp"
+            case .twitter: return "Twitter"
+            case .skype: return "Skype"
+            case .line: return "Line"
+            }
+        }
+    }
+
+    /// 单包推送载荷：[类型, 包序号(1 起), 总包数, 文本分块 ≤11 字节]
+    static func pushMessagePayload(type: PushMsgType, packetIndex: Int,
+                                   totalPackets: Int, chunk: [UInt8]) -> [UInt8] {
+        [type.rawValue, UInt8(clamping: packetIndex), UInt8(clamping: totalPackets)] + chunk
+    }
+
+    /// 文本 → 分包序列（UTF-8，每包 ≤11 字节，对应 jadx p()/q() 分包规则）
+    /// 文本上限 66 字节（6 包）；空文本按类型给缺省值（来电数字 / "Msg"）
+    static func pushMessagePackets(type: PushMsgType, text: String) -> [[UInt8]] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var utf8: [UInt8]
+        if trimmed.isEmpty {
+            utf8 = Array((type == .call ? "10000" : "Msg").utf8)
+        } else {
+            utf8 = Array(trimmed.utf8)
+            if utf8.count > 66 { utf8 = Array(utf8.prefix(66)) }
+        }
+        let chunkSize = 11
+        var chunks: [[UInt8]] = []
+        var i = 0
+        while i < utf8.count {
+            chunks.append(Array(utf8[i..<min(i + chunkSize, utf8.count)]))
+            i += chunkSize
+        }
+        if chunks.isEmpty { chunks.append([UInt8]("Msg".utf8.first!)]) }
+        return chunks
     }
 
     // MARK: 闹钟

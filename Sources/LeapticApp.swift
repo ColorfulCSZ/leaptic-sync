@@ -27,6 +27,9 @@ struct LeapticApp: App {
                 .environmentObject(engine.ble)
                 .task {
                     engine.start()
+                    // 恢复来电提醒开关（上次会话设置）
+                    CallMonitor.shared.setEnabled(
+                        UserDefaults.standard.bool(forKey: LocalStore.Key.notifyEnabled.rawValue))
                 }
         }
     }

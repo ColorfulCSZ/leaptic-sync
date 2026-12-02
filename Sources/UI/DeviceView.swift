@@ -129,9 +129,16 @@ struct DeviceView: View {
                 }
 
                 Section("消息与提醒") {
-                    Toggle("消息通知", isOn: $notifyEnabled)
-                        .disabled(true)
-                    Text("下一批接入，开关届时自动生效。")
+                    Toggle("来电震动提醒", isOn: $notifyEnabled)
+                        .onChange(of: notifyEnabled) { on in
+                            CallMonitor.shared.setEnabled(on)
+                        }
+                    NavigationLink {
+                        MessagePushView()
+                    } label: {
+                        Label("推送到戒指", systemImage: "paperplane.fill")
+                    }
+                    Text("来电提醒在 App 运行期间有效；微信/短信等通知 iOS 不允许第三方读取，可在快捷指令建自动化调用\"推送到戒指\"。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }

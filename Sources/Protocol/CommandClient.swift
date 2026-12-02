@@ -56,6 +56,13 @@ final class CommandClient {
         throw lastError
     }
 
+    /// 直写一帧（无应答命令，如消息推送 opcode 114 / NO_ACK）。
+    /// 只写不监听，不占用 onNotification；调用方需保证与在途命令不并发（上层用 commandBusy 串行）。
+    func sendNoAck(_ opcode: RingOpcode, payload: [UInt8]) throws {
+        guard ble.isReady else { throw CommandError.notConnected }
+        ble.send(FrameCodec.encodeRequest(opcode: opcode, payload: payload))
+    }
+
     private func attempt<P: ResponseParser>(
         _ opcode: RingOpcode,
         payload: [UInt8],
