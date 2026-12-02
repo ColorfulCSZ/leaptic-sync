@@ -202,7 +202,7 @@ enum FrameCodec {
             chunks.append(Array(utf8[i..<min(i + chunkSize, utf8.count)]))
             i += chunkSize
         }
-        if chunks.isEmpty { chunks.append([UInt8]("Msg".utf8.first!)]) }
+        if chunks.isEmpty { chunks.append([UInt8("Msg".utf8.first!)]) }
         return chunks
     }
 
