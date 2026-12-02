@@ -65,6 +65,8 @@ final class BLESession: NSObject, ObservableObject {
     /// 扫描到的外设缓存（按 UUID 索引，供 connect(to:) 使用）
     private var knownPeripherals: [UUID: CBPeripheral] = [:]
     private static let preferredNameKey = "ble.preferredDeviceName"
+    /// 已配对外设的 CoreBluetooth 标识（首次连接成功后记住，之后免扫描直连）
+    private static let preferredIDKey = "ble.preferredDeviceID"
 
     override init() {
         super.init()
@@ -73,23 +75,40 @@ final class BLESession: NSObject, ObservableObject {
         ])
     }
 
-    /// 开始工作：蓝牙就绪后扫描（或重连系统恢复的外设）
+    /// 开始工作：优先免扫描直连已配对设备（首次连接成功后会记住 CoreBluetooth 标识，
+    /// iOS 对已知外设的 connect 请求在设备进入范围时自动完成），无配对记录才扫描。
     func start() {
         wantConnected = true
-        if central.state == .poweredOn {
-            if peripheral == nil {
-                scan()
-            } else {
-                central.connect(peripheral!, options: nil)
-                setState(.connecting)
-            }
+        guard central.state == .poweredOn else { return }
+        if let p = peripheral {
+            setState(.connecting)
+            central.connect(p, options: nil)
+            return
         }
+        // 1. 直连已记住的设备（无需扫描，设备一进范围就连上）
+        if let id = UserDefaults.standard.string(forKey: Self.preferredIDKey).flatMap(UUID.init(uuidString:)),
+           let p = central.retrievePeripherals(withIdentifiers: [id]).first {
+            beginConnection(p)
+            return
+        }
+        // 2. 系统级已连接的设备（戒指可能一直与手机保持连接）
+        if let p = central.retrieveConnectedPeripherals(withServices: [Self.serviceUUID, Self.serialServiceUUID]).first {
+            beginConnection(p)
+            return
+        }
+        // 3. 兜底：全量扫描
+        scan()
     }
 
     /// 全量扫描（不按服务 UUID 过滤——戒指广播包通常不带服务 UUID，按服务过滤会永远扫不到）。
     /// 发现的设备进 discovered 列表；名称匹配启发式或用户点选后连接。
     func scan() {
         guard central.state == .poweredOn else { return }
+        // 手动扫描 = 放弃挂起的旧连接（换新戒指时用），否则挂起请求会一直占着"连接中"
+        if let p = peripheral, state != .ready {
+            central.cancelPeripheralConnection(p)
+            peripheral = nil
+        }
         discovered.removeAll()
         central.scanForPeripherals(withServices: nil, options: [
             CBCentralManagerScanOptionAllowDuplicatesKey: false,
@@ -101,12 +120,17 @@ final class BLESession: NSObject, ObservableObject {
     func connect(to id: UUID) {
         guard let entry = knownPeripherals[id] else { return }
         central.stopScan()
-        peripheral = entry
-        entry.delegate = self
-        // 记住用户选择，下次扫描优先自动连它
+        // 记住用户选择（CoreBluetooth 标识 + 名称），下次启动免扫描直连
+        UserDefaults.standard.set(entry.identifier.uuidString, forKey: Self.preferredIDKey)
         UserDefaults.standard.set(entry.name, forKey: Self.preferredNameKey)
+        beginConnection(entry)
+    }
+
+    private func beginConnection(_ p: CBPeripheral) {
+        peripheral = p
+        p.delegate = self
         setState(.connecting)
-        central.connect(entry, options: nil)
+        central.connect(p, options: nil)
     }
 
     func disconnect() {
@@ -206,13 +230,19 @@ extension BLESession: CBCentralManagerDelegate {
         }
         discovered.sort { $0.rssi > $1.rssi }
 
-        // 自动连接：上次记住的设备名，或名称含 Leaptic/Oudmon/Ring 关键字（用户也可手动点选）
+        // 自动连接：上次配对的设备标识 / 设备名，或名称含 Leaptic/Oudmon/Ring 关键字，
+        // 或广播带戒指数据服务 UUID（用户也可手动点选）
         guard self.peripheral == nil, state != .connecting, state != .ready else { return }
+        let savedID = UserDefaults.standard.string(forKey: Self.preferredIDKey)
         let preferred = UserDefaults.standard.string(forKey: Self.preferredNameKey)
-        let isCandidate = name == preferred
+        let advUUIDs = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
+        let isCandidate = peripheral.identifier.uuidString == savedID
+            || name == preferred
             || Self.nameLooksLikeRing(name)
+            || advUUIDs.contains(Self.serviceUUID)
         if isCandidate {
             central.stopScan()
+            UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: Self.preferredIDKey)
             self.peripheral = peripheral
             peripheral.delegate = self
             setState(.connecting)
@@ -227,6 +257,8 @@ extension BLESession: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        // 记住配对设备：之后启动/断线都免扫描直连
+        UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: Self.preferredIDKey)
         peripheral.discoverServices([Self.serviceUUID, Self.serialServiceUUID, Self.deviceInfoServiceUUID])
     }
 
@@ -245,6 +277,11 @@ extension BLESession: CBCentralManagerDelegate {
         notifyChar = nil
         serialWriteChar = nil
         serialNotifyChar = nil
+        // 主动放弃的连接（断开/重新扫描换设备）不触发重连
+        guard self.peripheral === peripheral else {
+            if !wantConnected { setState(.idle) }
+            return
+        }
         if wantConnected {
             setState(.connecting)
             // 断线自动重连：先按原外设直连（快）；10 秒未连上则回退全量扫描，

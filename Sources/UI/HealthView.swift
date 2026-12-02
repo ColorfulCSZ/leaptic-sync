@@ -44,6 +44,11 @@ struct HealthView: View {
                     .frame(width: 8, height: 8)
                 Text(engine.bleState.description)
                     .font(.subheadline)
+                if let b = engine.battery {
+                    Label("\(b)%", systemImage: b >= 60 ? "battery.100percent" : (b >= 20 ? "battery.50percent" : "battery.25percent"))
+                        .font(.caption)
+                        .foregroundColor(b <= 20 ? .red : .secondary)
+                }
                 Spacer()
                 if let t = engine.lastSync {
                     Text("上次同步 \(t.formatted(date: .omitted, time: .shortened))")
