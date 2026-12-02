@@ -21,6 +21,17 @@ jobs:
       - name: 安装 XcodeGen
         run: brew install xcodegen
 
+      # 让 IPA 内嵌版本号（CFBundleShortVersionString）= 发布版本号，
+      # 否则 AltStore 校验 "下载的版本与源声明的版本不一致" 会拒绝安装。
+      - name: 注入版本号
+        run: |
+          BASE=$(grep MARKETING_VERSION project.yml | sed 's/.*"\(.*\)"/\1/')
+          VERSION="${BASE}.${GITHUB_RUN_NUMBER}"
+          sed -i '' "s/MARKETING_VERSION: \".*\"/MARKETING_VERSION: \"${VERSION}\"/" project.yml
+          sed -i '' "s/CURRENT_PROJECT_VERSION: \".*\"/CURRENT_PROJECT_VERSION: \"${GITHUB_RUN_NUMBER}\"/" project.yml
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          grep -E 'MARKETING_VERSION|CURRENT_PROJECT_VERSION' project.yml
+
       - name: 生成 Xcode 工程
         run: xcodegen generate
 
@@ -58,8 +69,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          BASE=$(grep MARKETING_VERSION project.yml | sed 's/.*"\(.*\)"/\1/')
-          VERSION="${BASE}.${GITHUB_RUN_NUMBER}"
           DATE=$(date -u +%Y-%m-%dT%H:%M:%S.0000000Z)
           SIZE=$(stat -f%z Leaptic.ipa)
           echo "发布 v${VERSION}（${SIZE} 字节）"
