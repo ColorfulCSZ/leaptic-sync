@@ -13,19 +13,19 @@
       "iconURL": "https://cdn.jsdelivr.net/gh/ColorfulCSZ/leaptic-sync@main/source/icon.png",
       "tintColor": "4F46E5",
       "beta": false,
-      "version": "0.2.1.19",
-      "versionDate": "2026-12-02T06:48:33.0000000Z",
+      "version": "0.2.1.20",
+      "versionDate": "2026-12-02T07:02:46.0000000Z",
       "versionDescription": "健康页改版：心率与静息心率分成两个卡片、移除步数卡片；每张卡片可点进详情页（日/周/月曲线 + 平均/最高/最低统计）；静息心率改用 Apple 健康口径（睡眠期心率均值）。",
       "downloadURL": "https://github.com/ColorfulCSZ/leaptic-sync/releases/latest/download/Leaptic.ipa",
-      "size": 403806,
+      "size": 417151,
       "versions": [
         {
-          "version": "0.2.1.19",
-          "date": "2026-12-02T06:48:33.0000000Z",
-          "versionDate": "2026-12-02T06:48:33.0000000Z",
+          "version": "0.2.1.20",
+          "date": "2026-12-02T07:02:46.0000000Z",
+          "versionDate": "2026-12-02T07:02:46.0000000Z",
           "localizedDescription": "健康页改版：心率与静息心率分成两个卡片、移除步数卡片；每张卡片可点进详情页（日/周/月曲线 + 平均/最高/最低统计）；静息心率改用 Apple 健康口径（睡眠期心率均值）。",
           "downloadURL": "https://github.com/ColorfulCSZ/leaptic-sync/releases/latest/download/Leaptic.ipa",
-          "size": 403806,
+          "size": 417151,
           "minOSVersion": "16.0",
           "maxOSVersion": "99.0"
         }
