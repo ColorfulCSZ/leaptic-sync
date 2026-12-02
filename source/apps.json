@@ -8,19 +8,26 @@
       "name": "Leaptic 同步",
       "bundleIdentifier": "icu.leaptic.app",
       "developerName": "ColorfulCSZ",
+      "subtitle": "戒指数据同步到 Apple 健康",
       "localizedDescription": "Leaptic 智能戒指数据同步：心率 / HRV / 睡眠 / 步数 / 压力 → Apple 健康 + Intervals.icu",
       "iconURL": "https://cdn.jsdelivr.net/gh/ColorfulCSZ/leaptic-sync@main/source/icon.png",
-      "tintColor": "#4F46E5",
+      "tintColor": "4F46E5",
+      "beta": false,
       "version": "0.2.1.17",
-      "versionDate": "2026-12-02",
+      "versionDate": "2026-12-02T06:00:00.0000000Z",
+      "versionDescription": "自动重连（首次配对后免扫描）；健康页显示戒指电量；睡眠走大数据通道（深睡/浅睡/REM/清醒分期）；压力走 opcode 55。",
       "downloadURL": "https://github.com/ColorfulCSZ/leaptic-sync/releases/latest/download/Leaptic.ipa",
       "size": 326614,
       "versions": [
         {
           "version": "0.2.1.17",
-          "versionDate": "2026-12-02",
+          "date": "2026-12-02T06:00:00.0000000Z",
+          "versionDate": "2026-12-02T06:00:00.0000000Z",
+          "localizedDescription": "自动重连（首次配对后免扫描）；健康页显示戒指电量；睡眠走大数据通道（深睡/浅睡/REM/清醒分期）；压力走 opcode 55。",
           "downloadURL": "https://github.com/ColorfulCSZ/leaptic-sync/releases/latest/download/Leaptic.ipa",
-          "size": 326614
+          "size": 326614,
+          "minOSVersion": "16.0",
+          "maxOSVersion": "99.0"
         }
       ]
     }
