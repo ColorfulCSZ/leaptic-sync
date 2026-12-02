@@ -11,16 +11,16 @@
       "localizedDescription": "Leaptic 智能戒指数据同步：心率 / HRV / 睡眠 / 步数 / 压力 → Apple 健康 + Intervals.icu",
       "iconURL": "https://raw.githubusercontent.com/ColorfulCSZ/leaptic-sync/main/source/icon.png",
       "tintColor": "#4F46E5",
-      "version": "0.2.1.15",
+      "version": "0.2.1.16",
       "versionDate": "2026-12-02",
       "downloadURL": "https://github.com/ColorfulCSZ/leaptic-sync/releases/latest/download/Leaptic.ipa",
-      "size": 326614,
+      "size": 326796,
       "versions": [
         {
-          "version": "0.2.1.15",
+          "version": "0.2.1.16",
           "versionDate": "2026-12-02",
           "downloadURL": "https://github.com/ColorfulCSZ/leaptic-sync/releases/latest/download/Leaptic.ipa",
-          "size": 326614
+          "size": 326796
         }
       ]
     }
