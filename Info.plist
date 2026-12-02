@@ -41,5 +41,9 @@
 	<string>读取健康数据用于去重，避免重复写入。</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>将戒指同步的心率、HRV、睡眠与步数数据写入 Apple 健康。</string>
+	<key>NSCameraUsageDescription</key>
+	<string>使用相机取景，可用戒指按键遥控拍照。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>将戒指遥控拍摄的照片保存到相册。</string>
 </dict>
 </plist>

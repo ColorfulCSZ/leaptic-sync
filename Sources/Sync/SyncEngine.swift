@@ -44,6 +44,7 @@ final class SyncEngine: ObservableObject {
         guard !started else { return }
         started = true
         Self.active = self
+        DevicePushMonitor.shared.attach(ble)
         records = recordStore.load()
         ble.onStateChange = { [weak self] s in
             Task { @MainActor in

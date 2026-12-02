@@ -128,6 +128,26 @@ struct DeviceView: View {
                         .foregroundColor(.secondary)
                 }
 
+                Section("手机控制") {
+                    NavigationLink {
+                        CameraView()
+                    } label: {
+                        Label("相机遥控", systemImage: "camera.viewfinder")
+                    }
+                    Text("进入相机页后按戒指按键即可拍照；触发键码在调试日志里确认。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+
+                    NavigationLink {
+                        PushLogView()
+                    } label: {
+                        Label("按键调试日志", systemImage: "terminal")
+                    }
+                    Text("按戒指按键，日志会记录推送帧；确认 opcode 后我再固化触发映射。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+
                 Section("消息与提醒") {
                     Toggle("来电震动提醒", isOn: $notifyEnabled)
                         .onChange(of: notifyEnabled) { on in

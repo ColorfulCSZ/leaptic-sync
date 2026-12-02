@@ -49,6 +49,8 @@ final class BLESession: NSObject, ObservableObject {
 
     /// 通知数据回调（由命令层接管）
     var onNotification: ((Data) -> Void)?
+    /// 全量通知帧回调（设备推送监听用，与 onNotification 并行，互不影响）
+    var onPushFrame: ((Data) -> Void)?
     /// 大数据串口通知回调（由大数据层接管）
     var onSerialNotification: ((Data) -> Void)?
     /// 蓝牙状态变化回调
@@ -354,6 +356,7 @@ extension BLESession: CBPeripheralDelegate {
         switch characteristic.uuid {
         case Self.notifyUUID:
             onNotification?(data)
+            onPushFrame?(data)
         case Self.serialNotifyUUID:
             onSerialNotification?(data)
         case Self.firmwareRevisionUUID:
