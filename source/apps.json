@@ -13,19 +13,19 @@
       "iconURL": "https://cdn.jsdelivr.net/gh/ColorfulCSZ/leaptic-sync@main/source/icon.png",
       "tintColor": "4F46E5",
       "beta": false,
-      "version": "0.2.1.18",
-      "versionDate": "2026-12-02T06:17:12.0000000Z",
+      "version": "0.2.1.19",
+      "versionDate": "2026-12-02T06:48:33.0000000Z",
       "versionDescription": "自动重连（首次配对后免扫描）；健康页显示戒指电量；睡眠走大数据通道（深睡/浅睡/REM/清醒分期）；压力走 opcode 55。",
       "downloadURL": "https://github.com/ColorfulCSZ/leaptic-sync/releases/latest/download/Leaptic.ipa",
-      "size": 326615,
+      "size": 403806,
       "versions": [
         {
-          "version": "0.2.1.18",
-          "date": "2026-12-02T06:17:12.0000000Z",
-          "versionDate": "2026-12-02T06:17:12.0000000Z",
+          "version": "0.2.1.19",
+          "date": "2026-12-02T06:48:33.0000000Z",
+          "versionDate": "2026-12-02T06:48:33.0000000Z",
           "localizedDescription": "自动重连（首次配对后免扫描）；健康页显示戒指电量；睡眠走大数据通道（深睡/浅睡/REM/清醒分期）；压力走 opcode 55。",
           "downloadURL": "https://github.com/ColorfulCSZ/leaptic-sync/releases/latest/download/Leaptic.ipa",
-          "size": 326615,
+          "size": 403806,
           "minOSVersion": "16.0",
           "maxOSVersion": "99.0"
         }
