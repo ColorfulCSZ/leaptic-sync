@@ -11,7 +11,9 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # macos-latest（arm64）runner 近期容量紧张（任务领不到直接失败）；
+    # macos-13 为 Intel runner，容量充裕，iOS 编译不受影响
+    runs-on: macos-13
     permissions:
       contents: write          # 创建 Release + 回写 source/apps.json
     steps:

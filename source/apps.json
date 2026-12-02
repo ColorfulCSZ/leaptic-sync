@@ -15,7 +15,7 @@
       "beta": false,
       "version": "0.2.1.27",
       "versionDate": "2026-12-02T11:22:57.0000000Z",
-      "versionDescription": "界面精简改版（参考 Apple 健康）：健康页概览卡片网格 + 迷你曲线，设置并入设备页（双 Tab）；新增闹钟管理。",
+      "versionDescription": "手机控制接入：相机遥控（戒指按键拍照存相册）、找手机提醒（警笛+弹窗）、按键调试日志（确认触发键码）；含消息推送与来电提醒。",
       "downloadURL": "https://github.com/ColorfulCSZ/leaptic-sync/releases/latest/download/Leaptic.ipa",
       "size": 591441,
       "versions": [
