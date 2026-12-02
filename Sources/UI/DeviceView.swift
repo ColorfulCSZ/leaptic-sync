@@ -1,10 +1,29 @@
 import Foundation
 import SwiftUI
 
-// MARK: - 设备页：状态 / 同步 / 找设备 / 扫描连接
+// MARK: - 设备页：设备状态 / 闹钟 / 找设备 / 监测设置 / Intervals.icu / 同步
+// 设置从独立设置页并入本页，全局只保留「健康 / 设备」两个 Tab
 struct DeviceView: View {
     @EnvironmentObject var engine: SyncEngine
     @EnvironmentObject var ble: BLESession
+
+    // 戒指监测设置
+    @AppStorage(LocalStore.Key.hrMonitorEnabled.rawValue) private var hrMonitorEnabled = true
+    @AppStorage(LocalStore.Key.hrIntervalMinutes.rawValue) private var hrIntervalMinutes = 5
+    @AppStorage(LocalStore.Key.hrvEnabled.rawValue) private var hrvEnabled = true
+    @AppStorage(LocalStore.Key.spo2Enabled.rawValue) private var spo2Enabled = true
+    @AppStorage(LocalStore.Key.pressureEnabled.rawValue) private var pressureEnabled = true
+    @AppStorage(LocalStore.Key.temperatureEnabled.rawValue) private var temperatureEnabled = true
+    @AppStorage(LocalStore.Key.notifyEnabled.rawValue) private var notifyEnabled = false
+
+    // Intervals.icu
+    @AppStorage(LocalStore.Key.apiKey.rawValue) private var apiKey = ""
+    @AppStorage(LocalStore.Key.athleteId.rawValue) private var athleteId = "0"
+    @AppStorage(LocalStore.Key.backfillDays.rawValue) private var backfillDays = 7
+    @AppStorage(LocalStore.Key.autoSyncMinutes.rawValue) private var autoSyncMinutes = 10
+
+    @State private var testing = false
+    @State private var testResult: String?
 
     var body: some View {
         NavigationStack {
@@ -34,59 +53,20 @@ struct DeviceView: View {
                     }
                 }
 
-                Section("同步") {
-                    Button {
-                        Task { await engine.syncNow() }
-                    } label: {
-                        if engine.isSyncing {
-                            HStack {
-                                ProgressView()
-                                Text("同步中…")
-                            }
-                        } else {
-                            Text("立即同步")
-                        }
-                    }
-                    .disabled(engine.isSyncing)
-
-                    switch engine.phase {
-                    case .syncing(let msg):
-                        Text(msg).font(.footnote).foregroundColor(.secondary)
-                    case .failed(let msg):
-                        Text(msg).font(.footnote).foregroundColor(.red)
-                    case .done:
-                        Text("同步完成").font(.footnote).foregroundColor(.green)
-                    case .idle:
-                        EmptyView()
-                    }
-
-                    if let msg = engine.actionMessage {
-                        Text(msg).font(.footnote).foregroundColor(.secondary)
-                    }
-
-                    Text("打开 App 或戒指连上时会自动同步，健康页也有同步按钮；设置页可选分钟级自动刷新。协议支持按天补拉，数据不会丢。")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                }
-
-                Section("闹钟") {
+                Section("戒指") {
                     NavigationLink {
                         AlarmView()
                     } label: {
                         Label("闹钟管理", systemImage: "alarm")
                     }
-                }
 
-                Section("找设备") {
                     Button {
                         Task { await engine.findDevice() }
                     } label: {
                         Label("让戒指震动", systemImage: "waveform.and.magnifyingglass")
                     }
                     .disabled(engine.bleState != .ready)
-                }
 
-                Section("扫描设备") {
                     Button {
                         ble.scan()
                     } label: {
@@ -98,11 +78,7 @@ struct DeviceView: View {
                     }
                     .disabled(engine.isSyncing)
 
-                    if ble.discovered.isEmpty {
-                        Text("把戒指从充电盒取出、靠近手机后再扫描。名称含 Leaptic / Oudmon / Ring 的设备会自动连接，也可手动点选。")
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                    } else {
+                    if !ble.discovered.isEmpty {
                         ForEach(ble.discovered) { dev in
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -121,8 +97,107 @@ struct DeviceView: View {
                         }
                     }
                 }
+
+                Section("戒指监测") {
+                    Toggle("心率监测", isOn: $hrMonitorEnabled)
+                    if hrMonitorEnabled {
+                        Picker("心率采集间隔", selection: $hrIntervalMinutes) {
+                            ForEach([1, 5, 10, 30, 60], id: \.self) { m in
+                                Text("\(m) 分钟").tag(m)
+                            }
+                        }
+                    }
+                    Toggle("HRV 监测", isOn: $hrvEnabled)
+                    Toggle("血氧监测", isOn: $spo2Enabled)
+                    Toggle("压力监测", isOn: $pressureEnabled)
+                    Toggle("体温监测", isOn: $temperatureEnabled)
+
+                    Button {
+                        Task { await engine.applyDeviceSettings() }
+                    } label: {
+                        Text("应用到戒指")
+                    }
+                    .disabled(engine.bleState != .ready)
+
+                    if let msg = engine.actionMessage {
+                        Text(msg).font(.footnote).foregroundColor(.secondary)
+                    }
+
+                    Text("间隔越短精度越高、越耗电（默认 5 分钟）；每次同步也会自动应用。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+
+                Section("消息与提醒") {
+                    Toggle("消息通知", isOn: $notifyEnabled)
+                        .disabled(true)
+                    Text("下一批接入，开关届时自动生效。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+
+                Section("Intervals.icu") {
+                    SecureField("API key（Settings → Developer Settings 生成）", text: $apiKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Athlete ID（默认 0 = 当前用户）", text: $athleteId)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    Button {
+                        Task { await test() }
+                    } label: {
+                        if testing {
+                            HStack { ProgressView(); Text("测试中…") }
+                        } else {
+                            Text("测试连接")
+                        }
+                    }
+                    .disabled(apiKey.isEmpty || testing)
+
+                    if let r = testResult {
+                        Text(r).font(.footnote).foregroundColor(.secondary)
+                    }
+                }
+
+                Section("同步") {
+                    Stepper("补拉最近 \(backfillDays) 天", value: $backfillDays, in: 1...30)
+
+                    Picker("自动刷新间隔", selection: $autoSyncMinutes) {
+                        Text("关闭").tag(0)
+                        ForEach([1, 5, 10, 30, 60], id: \.self) { m in
+                            Text("每 \(m) 分钟").tag(m)
+                        }
+                    }
+
+                    Text("打开 App、戒指连上时自动同步；后台蓝牙唤醒时快拉当日数据。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+
+                Section {
+                    Text("API key 仅保存在本机，随请求以 Basic 认证发往 intervals.icu。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
             }
             .navigationTitle("设备")
+            .onChange(of: autoSyncMinutes) { _ in
+                engine.scheduleAutoRefresh()
+            }
+        }
+    }
+
+    private func test() async {
+        testing = true
+        testResult = nil
+        defer { testing = false }
+        let client = IntervalsClient(apiKey: apiKey, athleteId: athleteId.isEmpty ? "0" : athleteId)
+        do {
+            try await client.testConnection()
+            testResult = "连接成功"
+        } catch {
+            testResult = "失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)"
         }
     }
 }

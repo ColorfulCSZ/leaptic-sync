@@ -2,81 +2,98 @@ import Foundation
 import SwiftUI
 import Charts
 
-// MARK: - 健康面板
-// 日期切换 + 指标卡片（心率 / 静息心率 / HRV / 睡眠 / 压力 / 血氧·体温占位）+ 7 天趋势
-// 卡片可点进 MetricDetailView（日/周/月详情）；图表用 Swift Charts（iOS 16）
-// 睡眠分期为自绘横条（跨午夜时间轴）；步数仅同步落盘（写 HealthKit），不在 UI 展示
+// MARK: - 健康页（参考 Apple 健康「摘要」）
+// 精简头部（日期导航 + 状态胶囊 + 同步按钮）→ 概览卡片网格（两列）→ 近 7 天横滑趋势
+// 卡片点进详情页（日/周/月）；图表用 Swift Charts
 struct HealthView: View {
     @EnvironmentObject var engine: SyncEngine
 
     /// 0 = 今天，1 = 昨天……（协议按 dayOffset 补拉，最多 29 天）
     @State private var dayOffset = 0
-    /// 心率采集间隔（设置页修改，这里只展示）
-    @AppStorage(LocalStore.Key.hrIntervalMinutes.rawValue) private var hrIntervalMinutes = 5
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 12) {
-                    statusBar
-                    dayPicker
+                VStack(spacing: 20) {
+                    header
 
                     if let s = summary(for: dayOffset) {
-                        dayCards(s)
+                        overview(s)
                     } else {
                         emptyDay
                     }
 
                     trendSection
                 }
-                .padding()
+                .padding(.horizontal, 16)
+                .padding(.bottom, 28)
             }
+            .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("健康")
             .navigationDestination(for: MetricDetail.self) { MetricDetailView(metric: $0) }
         }
     }
 
-    // MARK: 顶部常驻状态条（连接状态 + 上次同步 + 同步按钮，无须去设备页）
+    // MARK: 头部：日期导航 + 状态胶囊 + 同步
 
-    private var statusBar: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(bleDotColor)
-                    .frame(width: 8, height: 8)
-                Text(engine.bleState.description)
-                    .font(.subheadline)
-                if let b = engine.battery {
-                    Label("\(b)%", systemImage: b >= 60 ? "battery.100percent" : (b >= 20 ? "battery.50percent" : "battery.25percent"))
-                        .font(.caption)
-                        .foregroundColor(b <= 20 ? .red : .secondary)
+    private var header: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Button { dayOffset += 1 } label: {
+                    Image(systemName: "chevron.left").font(.body.weight(.semibold))
+                }
+                .disabled(dayOffset >= 29)
+                Spacer()
+                VStack(spacing: 1) {
+                    Text(dayTitle).font(.headline)
+                    Text(daySubtitle).font(.caption2).foregroundColor(.secondary)
                 }
                 Spacer()
-                if let t = engine.lastSync {
-                    Text("上次同步 \(t.formatted(date: .omitted, time: .shortened))")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                } else {
-                    Text("尚未同步")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                Button { dayOffset -= 1 } label: {
+                    Image(systemName: "chevron.right").font(.body.weight(.semibold))
                 }
+                .disabled(dayOffset <= 0)
+            }
+            .padding(.horizontal, 6)
+            .padding(.top, 4)
+
+            // 状态胶囊行
+            HStack(spacing: 8) {
+                statusChip {
+                    Circle().fill(bleDotColor).frame(width: 7, height: 7)
+                    Text(engine.bleState.description)
+                }
+                if let b = engine.battery {
+                    statusChip(tint: b <= 20 ? .red : nil) {
+                        Image(systemName: b >= 60 ? "battery.100percent" : (b >= 20 ? "battery.50percent" : "battery.25percent"))
+                        Text("\(b)%")
+                    }
+                }
+                if let t = engine.lastSync {
+                    statusChip {
+                        Image(systemName: "clock")
+                        Text("同步 \(t.formatted(date: .omitted, time: .shortened))")
+                    }
+                }
+                Spacer()
             }
 
+            // 同步按钮（细胶囊）
             Button {
                 Task { await engine.syncNow() }
             } label: {
                 if engine.isSyncing {
-                    HStack {
+                    HStack(spacing: 8) {
                         ProgressView()
-                        Text("同步中…")
-                            .font(.headline)
+                        Text("同步中…").font(.subheadline.weight(.semibold))
                     }
                     .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
                 } else {
-                    Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
-                        .font(.headline)
+                    Label("同步", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
                 }
             }
             .buttonStyle(.borderedProminent)
@@ -93,8 +110,16 @@ struct HealthView: View {
                 EmptyView()
             }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .secondarySystemBackground)))
+    }
+
+    private func statusChip<Content: View>(tint: Color? = nil,
+                                           @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 4) { content() }
+            .font(.caption2.weight(.medium))
+            .foregroundColor(tint ?? .secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(Color(uiColor: .secondarySystemBackground)))
     }
 
     private var bleDotColor: Color {
@@ -106,334 +131,235 @@ struct HealthView: View {
         }
     }
 
-    // MARK: 顶部日期切换
-
-    private var dayPicker: some View {
-        HStack {
-            Button {
-                dayOffset += 1
-            } label: {
-                Image(systemName: "chevron.left")
-            }
-            .disabled(dayOffset >= 29)
-
-            Spacer()
-            Text(dayTitle)
-                .font(.headline)
-            Spacer()
-
-            Button {
-                dayOffset -= 1
-            } label: {
-                Image(systemName: "chevron.right")
-            }
-            .disabled(dayOffset <= 0)
-        }
-        .padding(.horizontal, 4)
-    }
-
     private var dayTitle: String {
         let day = DeviceTime.localMidnight(dayOffset: dayOffset)
         if dayOffset == 0 { return "今天" }
         if dayOffset == 1 { return "昨天" }
-        return day.formatted(date: .abbreviated, time: .omitted)
+        return day.formatted(.dateTime.month().day())
     }
 
-    // MARK: 当日卡片（点卡片进详情）
+    private var daySubtitle: String {
+        DeviceTime.localMidnight(dayOffset: dayOffset)
+            .formatted(.dateTime.weekday(.wide).month().day())
+    }
+
+    // MARK: 概览网格
 
     @ViewBuilder
-    private func dayCards(_ s: DaySummary) -> some View {
-        // 心率：全天曲线 + 均值/最高/最低（与静息心率是两个指标）
-        detailLink(.heartRate) {
-            HealthCard(title: "心率",
-                       value: s.hrStats.map { String(format: "%.0f bpm", $0.avg) } ?? "—") {
-                let points = s.heartRate.map { Self.hrPoints($0, dayStart: s.dayStart) } ?? []
-                if points.isEmpty {
-                    NoDataText()
-                } else {
-                    Chart(points) { p in
-                        LineMark(x: .value("时间", p.date), y: .value("bpm", p.value))
-                            .foregroundStyle(.red)
-                            .interpolationMethod(.monotone)
-                    }
-                    .chartXAxis(.hidden)
-                    .chartYAxis(.hidden)
-                    .frame(height: 110)
+    private func overview(_ s: DaySummary) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("概览")
+                .font(.title3.bold())
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
+                                GridItem(.flexible(), spacing: 12)],
+                      spacing: 12) {
+                // 心率（全天均值；与静息心率分开）
+                let hrVals = (s.heartRate?.slots ?? []).filter { $0 > 0 }
+                tile(.heartRate,
+                     value: avgText(s.heartRate.map { _ in hrVals.map { Double($0) } } ?? []),
+                     unit: "bpm",
+                     sub: hrVals.isEmpty ? nil : "范围 \(hrVals.min()!)-\(hrVals.max()!) bpm",
+                     points: s.heartRate.map { Self.hrPoints($0, dayStart: s.dayStart) } ?? [])
+
+                // 静息心率
+                tile(.restingHR,
+                     value: s.restingHR.map { "\($0)" } ?? "—",
+                     unit: "bpm",
+                     sub: avgText(hrVals.map { Double($0) }, fmt: "全天均值 %.0f bpm"),
+                     points: [])
+
+                // HRV
+                let hrvVals = (s.hrv?.slots ?? []).filter { $0 > 0 }
+                tile(.hrv,
+                     value: avgText(hrvVals.map { Double($0) }),
+                     unit: "ms",
+                     sub: hrvVals.isEmpty ? nil : "最高 \(hrvVals.max()!) ms",
+                     points: s.hrv.map { Self.hrvPoints($0, dayStart: s.dayStart) } ?? [])
+
+                // 睡眠
+                let m = s.sleepStageMinutes
+                tile(.sleep,
+                     value: s.sleepingSeconds > 0 ? Self.durationText(s.sleepingSeconds) : "—",
+                     unit: "",
+                     sub: s.sleepingSeconds > 0 ? "深 \(m.deep) · 浅 \(m.light) · REM \(m.rem)" : nil,
+                     points: [])
+
+                // 压力
+                let stressPts = s.pressure.map {
+                    ChartPoint(id: $0.minute,
+                               date: s.dayStart.addingTimeInterval(TimeInterval($0.minute * 60)),
+                               value: $0.value)
                 }
-                if let st = s.hrStats {
-                    Text("最高 \(st.max) · 最低 \(st.min) · 均值 \(String(format: "%.0f", st.avg)) bpm（采集间隔 \(hrIntervalMinutes) 分钟）")
+                tile(.stress,
+                     value: s.pressureAvg.map { String(format: "%.0f", $0) } ?? "—",
+                     unit: "",
+                     sub: stressPts.isEmpty ? nil : "最高 \(Int(stressPts.map(\.value).max() ?? 0))",
+                     points: stressPts)
+
+                // 血氧
+                let spo2Vals = s.spo2.map(\.value).filter { $0 > 0 }
+                tile(.spo2,
+                     value: avgText(spo2Vals, fmt: "%.0f"),
+                     unit: "%",
+                     sub: rangeText(spo2Vals, fmt: "%.0f", suffix: "%"),
+                     points: s.spo2.map {
+                        ChartPoint(id: $0.minute,
+                                   date: s.dayStart.addingTimeInterval(TimeInterval($0.minute * 60)),
+                                   value: $0.value)
+                     })
+
+                // 体温
+                let tempVals = s.temperature.map(\.value).filter { $0 > 0 }
+                tile(.temperature,
+                     value: avgText(tempVals, fmt: "%.2f"),
+                     unit: "℃",
+                     sub: rangeText(tempVals, fmt: "%.1f", suffix: "℃"),
+                     points: s.temperature.map {
+                        ChartPoint(id: $0.minute,
+                                   date: s.dayStart.addingTimeInterval(TimeInterval($0.minute * 60)),
+                                   value: $0.value)
+                     })
+            }
+        }
+    }
+
+    /// 概览卡片：图标 + 名称 / 大数值 / 迷你曲线
+    @ViewBuilder
+    private func tile(_ metric: MetricDetail, value: String, unit: String,
+                      sub: String?, points: [ChartPoint]) -> some View {
+        NavigationLink(value: metric) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 7) {
+                    IconBadge(metric: metric)
+                    Text(metric.rawValue)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(value)
+                        .font(.system(.title2, design: .rounded).weight(.bold))
+                    if !unit.isEmpty {
+                        Text(unit).font(.caption).foregroundColor(.secondary)
+                    }
+                }
+
+                if points.isEmpty {
+                    Text(sub ?? " ")
                         .font(.caption2)
                         .foregroundColor(.secondary)
-                }
-            }
-        }
-
-        // 静息心率：单独卡片（Apple 健康口径：睡眠期心率均值）
-        detailLink(.restingHR) {
-            HealthCard(title: "静息心率",
-                       value: s.restingHR.map { "\($0) bpm" } ?? "—") {
-                let pts = trendDays.compactMap { d in
-                    d.restingHR.map { ChartPoint(id: d.dayOffset, date: d.dayStart, value: Double($0)) }
-                }
-                if pts.count >= 2 {
-                    Chart(pts) { p in
-                        LineMark(x: .value("日", p.date), y: .value("bpm", p.value))
-                            .foregroundStyle(.pink)
-                            .interpolationMethod(.monotone)
-                        PointMark(x: .value("日", p.date), y: .value("bpm", p.value))
-                            .foregroundStyle(.pink)
-                    }
-                    .chartXAxis(.hidden)
-                    .chartYAxis(.hidden)
-                    .frame(height: 60)
-                }
-                Text("口径：睡眠期心率均值（无睡眠时取全天最低滑动均值）；曲线为近 7 天")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-            }
-        }
-
-        // HRV
-        detailLink(.hrv) {
-            HealthCard(title: "HRV（SDNN）",
-                       value: s.avgHRV.map { String(format: "%.0f ms", $0) } ?? "—") {
-                if let hrv = s.hrv {
-                    let points = Self.hrvPoints(hrv, dayStart: s.dayStart)
-                    if points.isEmpty {
-                        NoDataText()
-                    } else {
-                        Chart(points) { p in
-                            LineMark(x: .value("时间", p.date), y: .value("ms", p.value))
-                                .foregroundStyle(.purple)
-                                .interpolationMethod(.monotone)
-                        }
-                        .chartXAxis(.hidden)
-                        .chartYAxis(.hidden)
-                        .frame(height: 110)
-                        let vals = hrv.slots.filter { $0 > 0 }
-                        if let mx = vals.max(), let mn = vals.min() {
-                            Text("最高 \(mx) · 最低 \(mn) ms")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                } else {
-                    NoDataText()
-                }
-            }
-        }
-
-        // 睡眠
-        detailLink(.sleep) {
-            HealthCard(title: "睡眠",
-                       value: s.sleepingSeconds > 0 ? Self.durationText(s.sleepingSeconds) : "—") {
-                if s.sleepBlocks.isEmpty {
-                    NoDataText()
-                } else {
-                    SleepStageBar(blocks: s.sleepBlocks)
-                    let m = s.sleepStageMinutes
-                    Text("深睡 \(m.deep) 分 · 浅睡 \(m.light) 分 · REM \(m.rem) 分 · 清醒 \(m.awake) 分")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    if let start = s.sleepBlocks.map(\.start).min(),
-                       let end = s.sleepBlocks.map(\.end).max() {
-                        Text("入睡 \(start.formatted(date: .omitted, time: .shortened)) · 醒来 \(end.formatted(date: .omitted, time: .shortened))")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-                }
-            }
-        }
-
-        // 压力
-        detailLink(.stress) {
-            HealthCard(title: "压力",
-                       value: s.pressureAvg.map { String(format: "%.0f", $0) } ?? "—") {
-                let points = s.pressure.map {
-                    ChartPoint(id: $0.minute,
-                               date: s.dayStart.addingTimeInterval(TimeInterval($0.minute * 60)),
-                               value: $0.value)
-                }
-                if points.isEmpty {
-                    NoDataText()
+                        .lineLimit(1)
                 } else {
                     Chart(points) { p in
-                        LineMark(x: .value("时间", p.date), y: .value("压力", p.value))
-                            .foregroundStyle(.orange)
+                        LineMark(x: .value("时间", p.date), y: .value(metric.rawValue, p.value))
+                            .foregroundStyle(metric.color)
                             .interpolationMethod(.monotone)
                     }
                     .chartXAxis(.hidden)
                     .chartYAxis(.hidden)
-                    .frame(height: 110)
-                    let vals = s.pressure.map(\.value)
-                    if let mx = vals.max(), let mn = vals.min() {
-                        Text("最高 \(String(format: "%.0f", mx)) · 最低 \(String(format: "%.0f", mn))")
+                    .frame(height: 38)
+                    if let sub {
+                        Text(sub)
                             .font(.caption2)
                             .foregroundColor(.secondary)
+                            .lineLimit(1)
                     }
                 }
             }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .cardStyle()
         }
-
-        // 血氧（legacy 历史通道，小时级；随完整同步自动补上）
-        detailLink(.spo2) {
-            HealthCard(title: "血氧",
-                       value: avgText(s.spo2, fmt: "%.0f %%")) {
-                let points = s.spo2.map {
-                    ChartPoint(id: $0.minute,
-                               date: s.dayStart.addingTimeInterval(TimeInterval($0.minute * 60)),
-                               value: $0.value)
-                }
-                if points.isEmpty {
-                    Text("暂无数据（随完整同步自动补上）")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                } else {
-                    Chart(points) { p in
-                        LineMark(x: .value("时间", p.date), y: .value("%", p.value))
-                            .foregroundStyle(.teal)
-                            .interpolationMethod(.monotone)
-                    }
-                    .chartXAxis(.hidden)
-                    .chartYAxis(.hidden)
-                    .frame(height: 110)
-                    let vals = s.spo2.map(\.value)
-                    if let mx = vals.max(), let mn = vals.min() {
-                        Text("最高 \(String(format: "%.0f", mx))% · 最低 \(String(format: "%.0f", mn))%")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-                }
-            }
-        }
-
-        // 体温（legacy 历史通道，30 分钟级）
-        detailLink(.temperature) {
-            HealthCard(title: "体温",
-                       value: avgText(s.temperature, fmt: "%.2f ℃")) {
-                let points = s.temperature.map {
-                    ChartPoint(id: $0.minute,
-                               date: s.dayStart.addingTimeInterval(TimeInterval($0.minute * 60)),
-                               value: $0.value)
-                }
-                if points.isEmpty {
-                    Text("暂无数据（随完整同步自动补上）")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                } else {
-                    Chart(points) { p in
-                        LineMark(x: .value("时间", p.date), y: .value("℃", p.value))
-                            .foregroundStyle(.brown)
-                            .interpolationMethod(.monotone)
-                    }
-                    .chartXAxis(.hidden)
-                    .chartYAxis(.hidden)
-                    .frame(height: 110)
-                    let vals = s.temperature.map(\.value)
-                    if let mx = vals.max(), let mn = vals.min() {
-                        Text("最高 \(String(format: "%.1f", mx))℃ · 最低 \(String(format: "%.1f", mn))℃")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-                }
-            }
-        }
+        .buttonStyle(.plain)
     }
 
-    /// 序列均值文本（无数据返回 —）
-    private func avgText(_ values: [TimedValue], fmt: String) -> String {
-        let vals = values.map(\.value).filter { $0 > 0 }
-        guard !vals.isEmpty else { return "—" }
-        return String(format: fmt, vals.reduce(0, +) / Double(vals.count))
-    }
-
-    private func detailLink<Content: View>(_ metric: MetricDetail,
-                                           @ViewBuilder content: () -> Content) -> some View {
-        NavigationLink(value: metric) { content() }
-            .buttonStyle(.plain)
-    }
-
-    private var emptyDay: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "heart.text.square")
-                .font(.largeTitle)
-                .foregroundColor(.secondary)
-            Text("当日暂无数据")
-                .font(.headline)
-            Text("点上方\"立即同步\"，从戒指拉取心率 / HRV / 睡眠 / 压力；连上戒指后也会自动同步。")
-                .font(.footnote)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 32)
-    }
-
-    // MARK: 7 天趋势
+    // MARK: 近 7 天趋势（横滑）
 
     private var trendSection: some View {
         let days = trendDays
         return VStack(alignment: .leading, spacing: 12) {
-            Text("近 7 天趋势")
-                .font(.headline)
-                .padding(.top, 8)
+            Text("近 7 天")
+                .font(.title3.bold())
 
             if days.isEmpty {
                 NoDataText()
             } else {
-                HStack(spacing: 12) {
-                    trendCard("静息心率", color: .red, points: days.compactMap { d in
-                        d.restingHR.map { ChartPoint(id: d.dayOffset, date: d.dayStart, value: Double($0)) }
-                    })
-                    trendCard("HRV", color: .purple, points: days.compactMap { d in
-                        d.avgHRV.map { ChartPoint(id: d.dayOffset, date: d.dayStart, value: $0) }
-                    })
-                }
-                HStack(spacing: 12) {
-                    trendCard("睡眠(小时)", color: .blue, bars: days.map { d in
-                        ChartPoint(id: d.dayOffset, date: d.dayStart, value: Double(d.sleepingSeconds) / 3600)
-                    })
-                    trendCard("压力", color: .orange, points: days.compactMap { d in
-                        d.pressureAvg.map { ChartPoint(id: d.dayOffset, date: d.dayStart, value: $0) }
-                    })
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        trendCard("静息心率", metric: .restingHR, points: days.compactMap { d in
+                            d.restingHR.map { ChartPoint(id: d.dayOffset, date: d.dayStart, value: Double($0)) }
+                        })
+                        trendCard("HRV", metric: .hrv, points: days.compactMap { d in
+                            d.avgHRV.map { ChartPoint(id: d.dayOffset, date: d.dayStart, value: $0) }
+                        })
+                        trendCard("睡眠(小时)", metric: .sleep, bars: days.map { d in
+                            ChartPoint(id: d.dayOffset, date: d.dayStart, value: Double(d.sleepingSeconds) / 3600)
+                        })
+                        trendCard("压力", metric: .stress, points: days.compactMap { d in
+                            d.pressureAvg.map { ChartPoint(id: d.dayOffset, date: d.dayStart, value: $0) }
+                        })
+                    }
+                    .padding(.vertical, 2)
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func trendCard(_ title: String, color: Color,
+    private func trendCard(_ title: String, metric: MetricDetail,
                            points: [ChartPoint] = [], bars: [ChartPoint] = []) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.caption)
-                .foregroundColor(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                IconBadge(metric: metric, size: 22)
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.secondary)
+            }
             if points.isEmpty && bars.isEmpty {
                 NoDataText()
             } else if !bars.isEmpty {
                 Chart(bars) { p in
                     BarMark(x: .value("日", p.date), y: .value(title, p.value))
-                        .foregroundStyle(color)
+                        .foregroundStyle(metric.color)
+                        .cornerRadius(3)
                 }
                 .chartXAxis(.hidden)
                 .chartYAxis(.hidden)
-                .frame(height: 80)
+                .frame(height: 64)
             } else {
                 Chart(points) { p in
                     LineMark(x: .value("日", p.date), y: .value(title, p.value))
-                        .foregroundStyle(color)
+                        .foregroundStyle(metric.color)
                         .interpolationMethod(.monotone)
                     PointMark(x: .value("日", p.date), y: .value(title, p.value))
-                        .foregroundStyle(color)
+                        .foregroundStyle(metric.color)
                 }
                 .chartXAxis(.hidden)
                 .chartYAxis(.hidden)
-                .frame(height: 80)
+                .frame(height: 64)
             }
         }
-        .padding(10)
+        .padding(12)
+        .frame(width: 180, alignment: .leading)
+        .cardStyle()
+    }
+
+    private var emptyDay: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "heart.text.square")
+                .font(.largeTitle)
+                .foregroundColor(.secondary)
+            Text("当日暂无数据")
+                .font(.headline)
+            Text("点上方\"同步\"从戒指拉取数据，连上戒指后也会自动同步。")
+                .font(.footnote)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+        }
         .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .secondarySystemBackground)))
+        .padding(.vertical, 36)
     }
 
     // MARK: 数据源
@@ -449,7 +375,7 @@ struct HealthView: View {
         (0..<7).reversed().compactMap { summary(for: $0) }
     }
 
-    // MARK: 取点工具
+    // MARK: 取点 / 文本工具
 
     static func hrPoints(_ hr: DayHeartRateData, dayStart: Date) -> [ChartPoint] {
         var out: [ChartPoint] = []
@@ -480,6 +406,20 @@ struct HealthView: View {
         let m = (seconds % 3600) / 60
         return h > 0 ? "\(h) 小时 \(m) 分" : "\(m) 分"
     }
+
+    /// 序列均值文本（无数据返回 —）
+    private func avgText(_ values: [Double], fmt: String = "%.0f") -> String {
+        let vals = values.filter { $0 > 0 }
+        guard !vals.isEmpty else { return "—" }
+        return String(format: fmt, vals.reduce(0, +) / Double(vals.count))
+    }
+
+    /// 范围文本（无数据返回 nil）
+    private func rangeText(_ values: [Double], fmt: String, suffix: String) -> String? {
+        let vals = values.filter { $0 > 0 }
+        guard let lo = vals.min(), let hi = vals.max() else { return nil }
+        return String(format: "\(fmt)-\(fmt)\(suffix)", lo, hi)
+    }
 }
 
 // MARK: - 图表数据点
@@ -488,37 +428,6 @@ struct ChartPoint: Identifiable {
     let id: Int
     let date: Date
     let value: Double
-}
-
-// MARK: - 卡片容器
-
-struct HealthCard<Content: View>: View {
-    let title: String
-    let value: String
-    private let content: Content
-
-    init(title: String, value: String, @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.value = value
-        self.content = content()
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(title)
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                Spacer()
-                Text(value)
-                    .font(.title3.bold())
-            }
-            content
-        }
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .secondarySystemBackground)))
-    }
 }
 
 struct NoDataText: View {
