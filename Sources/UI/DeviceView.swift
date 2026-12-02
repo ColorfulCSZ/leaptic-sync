@@ -64,7 +64,7 @@ struct DeviceView: View {
                         Text(msg).font(.footnote).foregroundColor(.secondary)
                     }
 
-                    Text("iOS 后台蓝牙唤醒由系统调度，频率不保证。建议每天打开 App 点一次\"立即同步\"；协议支持按天补拉，数据不会丢。")
+                    Text("打开 App 或戒指连上时会自动同步，健康页也有同步按钮；设置页可选分钟级自动刷新。协议支持按天补拉，数据不会丢。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }

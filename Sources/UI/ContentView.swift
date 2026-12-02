@@ -31,6 +31,7 @@ struct SettingsView: View {
     @AppStorage(LocalStore.Key.apiKey.rawValue) private var apiKey = ""
     @AppStorage(LocalStore.Key.athleteId.rawValue) private var athleteId = "0"
     @AppStorage(LocalStore.Key.backfillDays.rawValue) private var backfillDays = 7
+    @AppStorage(LocalStore.Key.autoSyncMinutes.rawValue) private var autoSyncMinutes = 10
 
     @State private var testing = false
     @State private var testResult: String?
@@ -63,7 +64,7 @@ struct SettingsView: View {
                     Text(msg).font(.footnote).foregroundColor(.secondary)
                 }
 
-                Text("间隔越短精度越高、越耗电（默认 5 分钟）。点\"应用到戒指\"立即生效；之后每次同步也会自动应用。")
+                Text("间隔越短精度越高、越耗电（默认 5 分钟）。点\"应用到戒指\"立即生效；每次同步也会自动应用这些设置。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
@@ -104,6 +105,16 @@ struct SettingsView: View {
 
             Section("同步") {
                 Stepper("补拉最近 \(backfillDays) 天", value: $backfillDays, in: 1...30)
+
+                Picker("自动刷新间隔", selection: $autoSyncMinutes) {
+                    Text("关闭").tag(0)
+                    ForEach([1, 5, 10, 30, 60], id: \.self) { m in
+                        Text("每 \(m) 分钟").tag(m)
+                    }
+                }
+                Text("打开 App、戒指连上时会自动同步；此间隔控制前台自动快拉当日心率 / HRV / 步数 / 压力的频率。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
             }
 
             Section {
@@ -113,6 +124,9 @@ struct SettingsView: View {
             }
             }
             .navigationTitle("设置")
+            .onChange(of: autoSyncMinutes) { _ in
+                engine.scheduleAutoRefresh()
+            }
         }
     }
 

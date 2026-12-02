@@ -10,11 +10,14 @@ struct HealthView: View {
 
     /// 0 = 今天，1 = 昨天……（协议按 dayOffset 补拉，最多 29 天）
     @State private var dayOffset = 0
+    /// 心率采集间隔（设置页修改，这里只展示）
+    @AppStorage(LocalStore.Key.hrIntervalMinutes.rawValue) private var hrIntervalMinutes = 5
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
+                    statusBar
                     dayPicker
 
                     if let s = summary(for: dayOffset) {
@@ -28,6 +31,71 @@ struct HealthView: View {
                 .padding()
             }
             .navigationTitle("健康")
+        }
+    }
+
+    // MARK: 顶部常驻状态条（连接状态 + 上次同步 + 同步按钮，无须去设备页）
+
+    private var statusBar: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(bleDotColor)
+                    .frame(width: 8, height: 8)
+                Text(engine.bleState.description)
+                    .font(.subheadline)
+                Spacer()
+                if let t = engine.lastSync {
+                    Text("上次同步 \(t.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    Text("尚未同步")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            Button {
+                Task { await engine.syncNow() }
+            } label: {
+                if engine.isSyncing {
+                    HStack {
+                        ProgressView()
+                        Text("同步中…")
+                            .font(.headline)
+                    }
+                    .frame(maxWidth: .infinity)
+                } else {
+                    Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(engine.isSyncing)
+
+            switch engine.phase {
+            case .syncing(let msg):
+                Text(msg).font(.caption).foregroundColor(.secondary)
+            case .failed(let msg):
+                Text(msg).font(.caption).foregroundColor(.red)
+            case .done:
+                Text("同步完成").font(.caption).foregroundColor(.green)
+            case .idle:
+                EmptyView()
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .secondarySystemBackground)))
+    }
+
+    private var bleDotColor: Color {
+        switch engine.bleState {
+        case .ready: return .green
+        case .connecting, .scanning: return .orange
+        case .failed: return .red
+        case .idle: return .gray
         }
     }
 
@@ -88,6 +156,9 @@ struct HealthView: View {
             } else {
                 NoDataText()
             }
+            Text("当前采集间隔 \(hrIntervalMinutes) 分钟（在设置里改；HRV 跟随心率监测开关）")
+                .font(.caption2)
+                .foregroundColor(.secondary)
         }
 
         // HRV
@@ -185,7 +256,7 @@ struct HealthView: View {
                 .foregroundColor(.secondary)
             Text("当日暂无数据")
                 .font(.headline)
-            Text("到「设备」页点\"立即同步\"，从戒指拉取心率 / HRV / 睡眠 / 步数 / 压力。")
+            Text("点上方\"立即同步\"，从戒指拉取心率 / HRV / 睡眠 / 步数 / 压力；连上戒指后也会自动同步。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)

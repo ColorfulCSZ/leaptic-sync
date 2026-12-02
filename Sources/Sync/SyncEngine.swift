@@ -32,25 +32,63 @@ final class SyncEngine: ObservableObject {
     private var started = false
     /// 命令通道占用（同步与设置下发互斥，防 onNotification 回调被覆盖）
     private var commandBusy = false
+    /// 自选分钟级自动刷新定时器（0 = 关闭）
+    private var autoRefreshTimer: Timer?
 
-    /// 启动：接线回调、请求健康授权、启动 BLE
+    /// 启动：接线回调、请求健康授权、启动 BLE；启动后自动同步一次（节流 10 分钟）
     func start() {
         guard !started else { return }
         started = true
         records = recordStore.load()
         ble.onStateChange = { [weak self] s in
-            Task { @MainActor in self?.bleState = s }
+            Task { @MainActor in
+                guard let self else { return }
+                self.bleState = s
+                // 连接就绪后自动同步一次（同样节流，避免反复触发）
+                if s == .ready { self.autoSync() }
+            }
         }
         ble.start()
         lastSync = store.lastSyncDate
+        scheduleAutoRefresh()
         Task {
             // 健康授权失败不阻塞同步（写入时会再次报错）
             try? await health.requestAuthorization()
         }
+        autoSync()
     }
 
-    /// 手动/自动触发一次完整同步
-    func syncNow() async {
+    // MARK: - 自动同步（打开 App 即有数据，无须手动点）
+
+    /// 自动同步入口：距上次成功同步 < 10 分钟则跳过（手动同步不受此限制）
+    private func autoSync() {
+        guard !isSyncing, !commandBusy else { return }
+        if let t = lastSync, Date().timeIntervalSince(t) < 600 {
+            return
+        }
+        Task { await syncNow() }
+    }
+
+    /// 自选分钟级自动刷新：前台按设置间隔（关闭/1/5/10/30/60 分钟）快拉当日心率/HRV/步数/压力。
+    /// 仅在戒指已连接时执行；设置页修改间隔后调用本方法重新生效。
+    func scheduleAutoRefresh() {
+        autoRefreshTimer?.invalidate()
+        autoRefreshTimer = nil
+        let minutes = LocalStore().autoSyncMinutes
+        guard minutes > 0 else { return }
+        autoRefreshTimer = Timer.scheduledTimer(
+            withTimeInterval: TimeInterval(minutes * 60),
+            repeats: true
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.ble.isReady, !self.isSyncing, !self.commandBusy else { return }
+                await self.syncNow(quick: true)
+            }
+        }
+    }
+
+    /// 手动/自动触发一次完整同步；quick = true 只快拉当日（自动刷新用，命令量小）
+    func syncNow(quick: Bool = false) async {
         guard !isSyncing, !commandBusy else { return }
         isSyncing = true
         commandBusy = true
@@ -77,8 +115,8 @@ final class SyncEngine: ObservableObject {
                 makeParser: { AckParser() }
             )
 
-            // 3. 下发监测设置（失败不致命）
-            await sendSettings()
+            // 3. 下发监测设置（失败不致命；每次同步自动应用设置页配置）
+            await sendSettings(quiet: true)
 
             // 4. 数据分布：判断哪些 dayOffset 有数据
             phase = .syncing("查询数据分布…")
@@ -87,7 +125,7 @@ final class SyncEngine: ObservableObject {
                 timeout: 5
             ) { DistributionParser() }
 
-            let days = store.backfillDays
+            let days = quick ? 1 : store.backfillDays
             var summaries: [DaySummary] = []
 
             // 5. 按天补拉
@@ -224,7 +262,8 @@ final class SyncEngine: ObservableObject {
     }
 
     /// 下发 5 项监测设置（心率/HRV/血氧/压力/体温）。单条失败不致命。
-    private func sendSettings() async {
+    /// quiet = true 时不写 actionMessage（同步流程内自动应用，避免刷屏）
+    private func sendSettings(quiet: Bool = false) async {
         let s = LocalStore()
         func send(_ opcode: RingOpcode, _ payload: [UInt8]) async {
             _ = try? await commands.execute(
@@ -240,7 +279,9 @@ final class SyncEngine: ObservableObject {
         await send(.spo2Setting, FrameCodec.spo2SettingPayload(enabled: s.spo2Enabled))
         await send(.pressureSetting, FrameCodec.pressureSettingPayload(enabled: s.pressureEnabled))
         await send(.sugarLipidsSetting, FrameCodec.temperatureSettingPayload(enabled: s.temperatureEnabled))
-        actionMessage = "监测设置已下发到戒指（心率间隔 \(s.hrIntervalMinutes) 分钟）"
+        if !quiet {
+            actionMessage = "监测设置已下发到戒指（心率间隔 \(s.hrIntervalMinutes) 分钟）"
+        }
     }
 
     /// 找设备：让戒指震动（opcode 80，payload 55 AA）
