@@ -158,9 +158,14 @@ final class SyncEngine: ObservableObject {
             // 按"醒来日 dayOffset"归组。长任务只在前台完整同步做；
             // 快拉跳过（合并落盘时保留旧睡眠块，见 RecordStore.merge）
             var sleepByWakeDay: [Int: [SleepBlock]] = [:]
+            var spo2ByDay: [Int: [TimedValue]] = [:]
+            var tempByDay: [Int: [TimedValue]] = [:]
             if !quickMode {
                 phase = .syncing("同步睡眠…")
                 sleepByWakeDay = await fetchSleepBigData(daysBack: max(1, days))
+                phase = .syncing("同步血氧/体温…")
+                spo2ByDay = await fetchLegacySpo2()
+                tempByDay = await fetchLegacyTemperature()
             }
 
             // 6. 按天补拉
@@ -216,9 +221,9 @@ final class SyncEngine: ObservableObject {
                     battery: nil,
                     steps: stepSlots.map { $0.reduce(0, +) },
                     stepSlots: stepSlots,
-                    spo2: [],
+                    spo2: spo2ByDay[d] ?? [],
                     pressure: pressure,
-                    temperature: []
+                    temperature: tempByDay[d] ?? []
                 )
 
                 // 今日总步数（opcode 72）：明细求和为 0 时兜底
@@ -406,6 +411,59 @@ final class SyncEngine: ObservableObject {
             }
         }
         return out
+    }
+
+    // MARK: - 血氧/体温（legacy 历史事件格式，规格 §5.7 真机结论）
+
+    /// 血氧历史（action 42）→ [dayOffset: 小时级血氧序列]
+    private func fetchLegacySpo2() async -> [Int: [TimedValue]] {
+        guard let frames = await legacyRequest(action: 42) else { return [:] }
+        var out: [Int: [TimedValue]] = [:]
+        for frame in frames {
+            let bytes = [UInt8](frame)
+            guard bytes.count > 6, bytes[1] == 42 else { continue }
+            for block in LegacyHistoryParser.parseBloodOxygen(frame) {
+                let tvs = block.values.enumerated().compactMap { i, v -> TimedValue? in
+                    v > 0 ? TimedValue(minute: i * 60, value: Double(v)) : nil
+                }
+                if !tvs.isEmpty {
+                    out[block.dayIndex, default: []].append(contentsOf: tvs)
+                }
+            }
+        }
+        return out
+    }
+
+    /// 体温历史（action 37）→ [dayOffset: 30 分钟级体温序列]
+    private func fetchLegacyTemperature() async -> [Int: [TimedValue]] {
+        guard let frames = await legacyRequest(action: 37) else { return [:] }
+        var out: [Int: [TimedValue]] = [:]
+        for frame in frames {
+            let bytes = [UInt8](frame)
+            guard bytes.count > 6, bytes[1] == 37 else { continue }
+            let parsed = LegacyHistoryParser.parseTemperature(frame)
+            let tvs = parsed.slots.enumerated().compactMap { i, v -> TimedValue? in
+                v > 0 ? TimedValue(minute: i * parsed.interval, value: v) : nil
+            }
+            if !tvs.isEmpty {
+                out[parsed.dayIndex, default: []].append(contentsOf: tvs)
+            }
+        }
+        return out
+    }
+
+    /// 串口一次性请求（单股流）：发帧后收齐该 action 的整帧或超时。
+    /// 真机实测设备忽略请求参数，回全部存量数据（§5.7）
+    private func legacyRequest(action: UInt8, timeout: TimeInterval = 15) async -> [Data]? {
+        for _ in 0..<15 where !ble.isSerialReady {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        guard ble.isReady, ble.isSerialReady else { return nil }
+        let collector = SerialFrameCollector(expectedActions: [Int(action)])
+        ble.onSerialNotification = { data in collector.feed(data) }
+        defer { ble.onSerialNotification = nil }
+        ble.sendSerial(LargeDataCodec.encodeFrame(action: action, payload: Data([0x03])))
+        return await collector.wait(timeout: timeout)
     }
 
     /// 天块 → 睡眠块序列：起始 = 当日 0 点 + 入睡分钟，逐段顺推；醒来 <= 入睡 表示跨午夜

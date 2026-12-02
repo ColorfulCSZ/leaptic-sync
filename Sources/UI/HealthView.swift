@@ -275,21 +275,76 @@ struct HealthView: View {
             }
         }
 
-        // 血氧 / 体温：历史曲线走大数据通道，真机验证后接入（详情页已就绪，数据到位即显示）
+        // 血氧（legacy 历史通道，小时级；随完整同步自动补上）
         detailLink(.spo2) {
-            HealthCard(title: "血氧", value: "—") {
-                Text("历史曲线待接入（需真机验证大数据通道）；监测开关已在设置页生效。")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+            HealthCard(title: "血氧",
+                       value: avgText(s.spo2, fmt: "%.0f %%")) {
+                let points = s.spo2.map {
+                    ChartPoint(id: $0.minute,
+                               date: s.dayStart.addingTimeInterval(TimeInterval($0.minute * 60)),
+                               value: $0.value)
+                }
+                if points.isEmpty {
+                    Text("暂无数据（随完整同步自动补上）")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    Chart(points) { p in
+                        LineMark(x: .value("时间", p.date), y: .value("%", p.value))
+                            .foregroundStyle(.teal)
+                            .interpolationMethod(.monotone)
+                    }
+                    .chartXAxis(.hidden)
+                    .chartYAxis(.hidden)
+                    .frame(height: 110)
+                    let vals = s.spo2.map(\.value)
+                    if let mx = vals.max(), let mn = vals.min() {
+                        Text("最高 \(String(format: "%.0f", mx))% · 最低 \(String(format: "%.0f", mn))%")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                }
             }
         }
+
+        // 体温（legacy 历史通道，30 分钟级）
         detailLink(.temperature) {
-            HealthCard(title: "体温", value: "—") {
-                Text("历史曲线待接入（需真机验证大数据通道）；监测开关已在设置页生效。")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+            HealthCard(title: "体温",
+                       value: avgText(s.temperature, fmt: "%.2f ℃")) {
+                let points = s.temperature.map {
+                    ChartPoint(id: $0.minute,
+                               date: s.dayStart.addingTimeInterval(TimeInterval($0.minute * 60)),
+                               value: $0.value)
+                }
+                if points.isEmpty {
+                    Text("暂无数据（随完整同步自动补上）")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    Chart(points) { p in
+                        LineMark(x: .value("时间", p.date), y: .value("℃", p.value))
+                            .foregroundStyle(.brown)
+                            .interpolationMethod(.monotone)
+                    }
+                    .chartXAxis(.hidden)
+                    .chartYAxis(.hidden)
+                    .frame(height: 110)
+                    let vals = s.temperature.map(\.value)
+                    if let mx = vals.max(), let mn = vals.min() {
+                        Text("最高 \(String(format: "%.1f", mx))℃ · 最低 \(String(format: "%.1f", mn))℃")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                }
             }
         }
+    }
+
+    /// 序列均值文本（无数据返回 —）
+    private func avgText(_ values: [TimedValue], fmt: String) -> String {
+        let vals = values.map(\.value).filter { $0 > 0 }
+        guard !vals.isEmpty else { return "—" }
+        return String(format: fmt, vals.reduce(0, +) / Double(vals.count))
     }
 
     private func detailLink<Content: View>(_ metric: MetricDetail,

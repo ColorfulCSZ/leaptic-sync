@@ -131,20 +131,25 @@ enum SleepBigDataParser {
     }
 }
 
-/// 串口帧收集器：喂通知分片，重组整帧；39（正常睡眠）与 62（小睡）两股流齐或超时即完成
+/// 串口帧收集器：喂通知分片，重组整帧；收齐 expectedActions 中的流或超时即完成
 final class SerialFrameCollector {
+    private let expectedActions: Set<Int>
     private let lock = NSLock()
     private var reasm = LargeDataReassembler()
     private var frames: [Data] = []
     private var continuation: CheckedContinuation<[Data], Never>?
     private var finished = false
 
+    init(expectedActions: Set<Int> = [39, 62]) {
+        self.expectedActions = expectedActions
+    }
+
     /// 由 BLE 串口通知回调调用
     func feed(_ chunk: Data) {
         lock.lock()
         frames.append(contentsOf: reasm.feed(chunk))
         let actions = Set(frames.map { Int($0[$0.index($0.startIndex, offsetBy: 1)]) })
-        let complete = actions.isSuperset(of: [39, 62])
+        let complete = actions.isSuperset(of: expectedActions)
         let snapshot = frames
         var cont: CheckedContinuation<[Data], Never>?
         if complete, !finished {
@@ -186,5 +191,45 @@ final class SerialFrameCollector {
         let snapshot = frames
         lock.unlock()
         cont?.resume(returning: snapshot)
+    }
+}
+
+// MARK: - 血氧/体温历史（legacy 事件格式，规格 §5.7 真机结论）
+// action 42 血氧历史（LargeDataHandler.m0）：49 字节/天块，块[0]=dayIndex（几天前），
+//   块[1..48] 奇偶两列各 24 值（真机实测两列相同），取奇数列 = 每小时一格（槽 i = i:00），值 = SpO2 %。
+//   请求 payload=[daysBack]（真机实测设备忽略参数，回全部存量天块）。
+// action 37 体温历史（LargeDataHandler.x0）：帧[6]=dayIndex 帧[7]=interval 分钟，
+//   帧[8..] 每槽 1 字节，0=无数据，值=(b+200)/10 ℃；48 槽 = 30 分钟一格。
+//   请求 payload=[daysBack]（真机实测设备忽略参数，只回当天）。
+// 真机另测：间隔格式 action 95 无应答、119 回 7B 空短帧（当前固件数据只存 legacy 格式）。
+enum LegacyHistoryParser {
+    /// 42 血氧整帧 → [(dayIndex, 24 个小时槽值)]（取奇数列；0 = 无数据）
+    static func parseBloodOxygen(_ frame: Data) -> [(dayIndex: Int, values: [Int])] {
+        var out: [(dayIndex: Int, values: [Int])] = []
+        let b = [UInt8](frame)
+        guard b.count >= 6 else { return out }
+        let total = Int(b[2]) | (Int(b[3]) << 8)
+        let days = min(total / 49, (b.count - 6) / 49)
+        for i in 0..<days {
+            let block = Array(b[(6 + i * 49)..<(6 + (i + 1) * 49)])
+            var values: [Int] = []
+            var j = 1
+            while j < block.count {
+                values.append(Int(block[j]))
+                j += 2
+            }
+            out.append((Int(block[0]), values))
+        }
+        return out
+    }
+
+    /// 37 体温整帧 → (dayIndex, interval 分钟, 槽值 ℃；0.0 = 无数据)
+    static func parseTemperature(_ frame: Data) -> (dayIndex: Int, interval: Int, slots: [Double]) {
+        let b = [UInt8](frame)
+        guard b.count >= 8 else { return (0, 30, []) }
+        let dayIndex = Int(b[6])
+        let interval = max(1, Int(b[7]))
+        let slots = b[8...].map { $0 == 0 ? 0.0 : (Double($0) + 200) / 10 }
+        return (dayIndex, interval, slots)
     }
 }

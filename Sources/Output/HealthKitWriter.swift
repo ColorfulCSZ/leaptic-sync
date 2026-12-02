@@ -15,13 +15,15 @@ final class HealthKitWriter {
     private var hrvType: HKQuantityType { HKQuantityType(.heartRateVariabilitySDNN) }
     private var sleepType: HKCategoryType { HKCategoryType(.sleepAnalysis) }
     private var stepType: HKQuantityType { HKQuantityType(.stepCount) }
+    private var spo2Type: HKQuantityType { HKQuantityType(.oxygenSaturation) }
+    private var temperatureType: HKQuantityType { HKQuantityType(.bodyTemperature) }
 
     /// 请求写入授权
     func requestAuthorization() async throws {
         guard HKHealthStore.isHealthDataAvailable() else {
             throw HealthKitError(errorDescription: "此设备不支持 Apple 健康")
         }
-        let share: Set<HKSampleType> = [heartRateType, hrvType, sleepType, stepType]
+        let share: Set<HKSampleType> = [heartRateType, hrvType, sleepType, stepType, spo2Type, temperatureType]
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             store.requestAuthorization(toShare: share, read: []) { success, error in
                 if let error = error {
@@ -56,6 +58,20 @@ final class HealthKitWriter {
                 let q = HKQuantity(unit: .secondUnit(with: .milli), doubleValue: Double(v))
                 samples.append(HKQuantitySample(type: hrvType, quantity: q, start: t, end: t))
             }
+        }
+
+        // 血氧：%（HealthKit 存 0-1 标量）
+        for tv in summary.spo2 where tv.value > 0 {
+            let t = dayStart.addingTimeInterval(TimeInterval(tv.minute * 60))
+            let q = HKQuantity(unit: .percent(), doubleValue: tv.value / 100)
+            samples.append(HKQuantitySample(type: spo2Type, quantity: q, start: t, end: t))
+        }
+
+        // 体温：℃
+        for tv in summary.temperature where tv.value > 0 {
+            let t = dayStart.addingTimeInterval(TimeInterval(tv.minute * 60))
+            let q = HKQuantity(unit: .degreeCelsius(), doubleValue: tv.value)
+            samples.append(HKQuantitySample(type: temperatureType, quantity: q, start: t, end: t))
         }
 
         // 睡眠分期块
@@ -99,6 +115,8 @@ final class HealthKitWriter {
             (heartRateType, dayStart, dayEnd),
             (hrvType, dayStart, dayEnd),
             (stepType, dayStart, dayEnd),
+            (spo2Type, dayStart, dayEnd),
+            (temperatureType, dayStart, dayEnd),
             (sleepType, sleepFrom, sleepTo),
         ]
         for (type, from, to) in windows {
