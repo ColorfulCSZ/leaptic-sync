@@ -1,8 +1,8 @@
 import Foundation
 
 // MARK: - 同步编排（规格 §6）
-// 时序：校时(1) → 下发监测设置(22/56/44/54/58) → 数据分布(70) → 按 dayOffset 补拉
-// 心率(21)/HRV(57)/睡眠(68)/步数明细(67)/压力(20) → 今日步数(72) → 电量(3)
+// 时序：校时(1) → 下发监测设置(22/56/44/54/58) → 数据分布(70) → 睡眠大数据(action 39/62)
+// → 按 dayOffset 补拉 心率(21)/HRV(57)/步数明细(67)/压力序列(55) → 今日步数(72) → 电量(3)
 // 然后本地落盘 + 写 Apple 健康 + 上传 Intervals.icu。命令严格串行（逐条 await）。
 @MainActor
 final class SyncEngine: ObservableObject {
@@ -135,7 +135,12 @@ final class SyncEngine: ObservableObject {
             let days = quick ? 1 : store.backfillDays
             var summaries: [DaySummary] = []
 
-            // 5. 按天补拉
+            // 5. 睡眠：大数据通道一次拉回全部存档天（action 39 正常睡眠 + 62 小睡），
+            // 按"醒来日 dayOffset"归组；真机已验证分期与起止时间自洽
+            phase = .syncing("同步睡眠…")
+            let sleepByWakeDay = await fetchSleepBigData(daysBack: max(1, days))
+
+            // 6. 按天补拉
             for d in 0..<max(1, days) {
                 phase = .syncing("同步第 \(d + 1)/\(days) 天…")
                 var hr: DayHeartRateData?
@@ -172,23 +177,12 @@ final class SyncEngine: ObservableObject {
                         stepSlots = Self.buildStepSlots(from: stepsParsed.segments)
                     }
 
-                    // 压力历史：50 条/次，按最后时间戳翻页
+                    // 压力序列：opcode 55（30 分钟一格，真机验证通道）
                     pressure = await fetchPressure(dayOffset: d)
                 }
 
-                // 睡眠：唤醒日 = d；需要 d 当天段 + d+1 前一晚段（跨午夜，见 SleepAnalyzerUtils）
-                let segToday = (try? await commands.execute(
-                    .sleepDetails,
-                    payload: FrameCodec.sleepPayload(dayOffset: d),
-                    timeout: 30
-                ) { SleepParser() })?.segments ?? []
-                let segPrev = (try? await commands.execute(
-                    .sleepDetails,
-                    payload: FrameCodec.sleepPayload(dayOffset: d + 1),
-                    timeout: 30
-                ) { SleepParser() })?.segments ?? []
-
-                let blocks = Self.buildSleepBlocks(dayOffset: d, prevEveningSegments: segPrev, todaySegments: segToday)
+                // 睡眠块：按"醒来日"归组（跨午夜睡眠整段归属唤醒日）
+                let blocks = Self.merge(sleepByWakeDay[d] ?? [])
 
                 var summary = DaySummary(
                     dayOffset: d,
@@ -218,16 +212,16 @@ final class SyncEngine: ObservableObject {
                 summaries.append(summary)
             }
 
-            // 6. 电量
+            // 7. 电量
             phase = .syncing("读取电量…")
             if let bat = try? await commands.execute(.battery, timeout: 5) { BatteryParser() } {
                 battery = bat.level
             }
 
-            // 7. 本地落盘 + 发布
+            // 8. 本地落盘 + 发布
             records = recordStore.upsert(summaries)
 
-            // 8. 输出：Apple 健康 + Intervals.icu
+            // 9. 输出：Apple 健康 + Intervals.icu
             phase = .syncing("写入 Apple 健康…")
             for s in summaries {
                 try? await health.write(summary: s)
@@ -323,96 +317,89 @@ final class SyncEngine: ObservableObject {
         return slots
     }
 
-    /// 拉取某日压力历史（opcode 20，每次 50 条；满 50 条则以最后时间戳翻页继续）
+    /// 拉取某日压力序列（opcode 55，PressureReq/PressureRsp）：
+    /// 一次应答 30 分钟一格（interval 以头包为准），槽 n 时刻 = 当日 0 点 + n × interval 分钟
     private func fetchPressure(dayOffset: Int) async -> [TimedValue] {
-        let dayStart = DeviceTime.localMidnight(dayOffset: dayOffset)
-        let dayStartUTC = Int(dayStart.timeIntervalSince1970)
-        let dayEndUTC = dayStartUTC + 86400
-        var cursor = DeviceTime.deviceSeconds(fromUTC: dayStartUTC)
+        guard let parsed = try? await commands.execute(
+            .pressureSeries,
+            payload: FrameCodec.pressureSeriesPayload(dayOffset: dayOffset),
+            timeout: 15,
+            makeParser: { PressureSeriesParser() }
+        ) else { return [] }
+
         var out: [TimedValue] = []
-
-        for _ in 0..<20 {
-            guard let parsed = try? await commands.execute(
-                .pressureHistory,
-                payload: FrameCodec.pressureHistoryPayload(startDeviceSeconds: cursor),
-                timeout: 15,
-                makeParser: { PressureHistoryParser() }
-            ) else { break }
-
-            let recs = parsed.records
-            if recs.isEmpty { break }
-
-            for r in recs where r.utcSeconds >= dayStartUTC && r.utcSeconds < dayEndUTC && r.value > 0 {
-                let minute = (r.utcSeconds - dayStartUTC) / 60
-                if minute >= 0, minute < 1440 {
-                    out.append(TimedValue(minute: minute, value: Double(r.value)))
-                }
+        for (slot, v) in parsed.result.slots.enumerated() where v > 0 {
+            let minute = slot * parsed.result.intervalMin
+            if minute >= 0, minute < 1440 {
+                out.append(TimedValue(minute: minute, value: Double(v)))
             }
-
-            // 终止符或不足 50 条 = 该日拉完
-            if recs.count < 50 { break }
-            guard let last = recs.last else { break }
-            // 已越过当日 / 无进展保护
-            if last.utcSeconds >= dayEndUTC { break }
-            let next = DeviceTime.deviceSeconds(fromUTC: last.utcSeconds) + 1
-            if next <= cursor { break }
-            cursor = next
         }
         return out
     }
 
-    // MARK: - 睡眠段合并（参考 SleepAnalyzerUtils.e 的窗口与分期规则）
+    // MARK: - 睡眠（大数据通道，规格 §2.5/§5.5）
 
-    /// 唤醒日 dayOffset 的睡眠块：
-    /// 窗口 = 前一日（dayOffset+1）段号 >= 71（17:45 之后）+ 当日（dayOffset）段号 <= 71
-    static func buildSleepBlocks(dayOffset: Int,
-                                 prevEveningSegments: [SleepSegmentData],
-                                 todaySegments: [SleepSegmentData]) -> [SleepBlock] {
-        var blocks: [SleepBlock] = []
-        let prevStart = DeviceTime.localMidnight(dayOffset: dayOffset + 1)
-        let dayStart = DeviceTime.localMidnight(dayOffset: dayOffset)
-
-        for seg in prevEveningSegments where seg.timeIndex >= 71 {
-            let base = prevStart.addingTimeInterval(TimeInterval(seg.timeIndex) * 900)
-            blocks.append(contentsOf: makeBlocks(for: seg, base: base))
+    /// 睡眠大数据一次请求拿回全部存档天（action 39 正常睡眠 + 62 小睡）。
+    /// 返回 [醒来日 dayOffset: 睡眠块]（跨午夜睡眠整段归属唤醒日）。
+    private func fetchSleepBigData(daysBack: Int) async -> [Int: [SleepBlock]] {
+        // 串口特征与命令特征分别发现，等一小会儿它们就绪
+        for _ in 0..<15 where !ble.isSerialReady {
+            try? await Task.sleep(nanoseconds: 200_000_000)
         }
-        for seg in todaySegments where seg.timeIndex <= 71 {
-            let base = dayStart.addingTimeInterval(TimeInterval(seg.timeIndex) * 900)
-            blocks.append(contentsOf: makeBlocks(for: seg, base: base))
-        }
+        guard ble.isReady, ble.isSerialReady else { return [:] }
 
-        blocks.sort { $0.start < $1.start }
-        return merge(blocks)
+        let collector = SerialFrameCollector()
+        ble.onSerialNotification = { data in collector.feed(data) }
+        defer { ble.onSerialNotification = nil }
+
+        ble.sendSerial(LargeDataCodec.encodeFrame(
+            action: 39,
+            payload: LargeDataCodec.sleepPayload(daysBack: daysBack)
+        ))
+        let frames = await collector.wait(timeout: 20)
+
+        var out: [Int: [SleepBlock]] = [:]
+        for frame in frames {
+            // 39 = 正常睡眠，62 = 小睡，布局相同（LargeDataHandler.q0/o0）
+            let bytes = Array(frame)
+            guard bytes.count > 7 else { continue }
+            let action = Int(bytes[1])
+            guard action == 39 || action == 62 else { continue }
+            for day in SleepBigDataParser.parse(frame) {
+                let blocks = Self.sleepBlocks(for: day)
+                guard !blocks.isEmpty, let end = blocks.last?.end else { continue }
+                let cal = Calendar.current
+                let wakeDayStart = cal.startOfDay(for: end)
+                let todayStart = cal.startOfDay(for: Date())
+                let offset = cal.dateComponents([.day], from: wakeDayStart, to: todayStart).day ?? 0
+                guard offset >= 0, offset < 32 else { continue }
+                out[offset, default: []].append(contentsOf: blocks)
+            }
+        }
+        return out
     }
 
-    /// 单段 → 睡眠块（分期语义待 Phase 3 真机校验，见规格 §7）
-    private static func makeBlocks(for seg: SleepSegmentData, base: Date) -> [SleepBlock] {
-        guard seg.kind >= 1, seg.kind <= 6, seg.durationMin > 0 else { return [] }
-        let dur = TimeInterval(min(seg.durationMin, 15)) * 60
-        var start = base
-        var end = base.addingTimeInterval(dur)
-        if seg.kind == 1 {
-            // 入睡起点段：睡眠落在段尾部（SleepAnalyzerUtils: start = 段起点 + (15-dur) 分钟）
-            start = base.addingTimeInterval(TimeInterval(15 - min(seg.durationMin, 15)) * 60)
-            end = base.addingTimeInterval(15 * 60)
+    /// 天块 → 睡眠块序列：起始 = 当日 0 点 + 入睡分钟，逐段顺推；醒来 <= 入睡 表示跨午夜
+    static func sleepBlocks(for day: SleepBigDay) -> [SleepBlock] {
+        let midnight = DeviceTime.localMidnight(dayOffset: day.dayIndex)
+        var t = midnight.addingTimeInterval(TimeInterval(day.startMin) * 60)
+        var out: [SleepBlock] = []
+        for (code, minutes) in day.segments {
+            guard minutes > 0 else { continue }
+            let end = t.addingTimeInterval(TimeInterval(minutes) * 60)
+            out.append(SleepBlock(start: t, end: end, stage: SleepBigDataParser.stage(code)))
+            t = end
         }
-        let stage: SleepStage
-        if seg.kind == 6 {
-            stage = .unspecified
-        } else if seg.quality == 128 {
-            stage = .awake            // 清醒
-        } else if seg.quality <= 50 {
-            stage = .deep             // 深睡
-        } else {
-            stage = .light            // 浅睡
-        }
-        return [SleepBlock(start: start, end: end, stage: stage)]
+        return out
     }
+
+    // MARK: - 睡眠块合并
 
     /// 合并相邻同分期块（间隔 < 1 分钟视为连续）
     private static func merge(_ blocks: [SleepBlock]) -> [SleepBlock] {
+        let sorted = blocks.sorted { $0.start < $1.start }
         var out: [SleepBlock] = []
-        for b in blocks {
+        for b in sorted {
             if var last = out.last, last.stage == b.stage,
                b.start.timeIntervalSince(last.end) < 60 {
                 last.end = b.end

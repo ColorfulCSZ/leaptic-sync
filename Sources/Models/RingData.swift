@@ -22,22 +22,11 @@ struct TimedValue: Codable, Identifiable {
     var value: Double
 }
 
-/// 睡眠 15 分钟段原始数据（opcode 68 路径 A，对应 BleSleepDetails）
-struct SleepSegmentData {
-    /// 段号 0..95（当天 00:00 起每 15 分钟一段）
-    var timeIndex: Int
-    /// qualities[1]：1=入睡起点段 2=醒来终点段 3/4/5=中间段 6=补充段（语义见规格 §7 待验证）
-    var kind: Int
-    /// qualities[2]：该段内有效睡眠时长（分钟）
-    var durationMin: Int
-    /// qualities[3]：<=50 深睡、==128 清醒、其余浅睡（语义见规格 §7 待验证）
-    var quality: Int
-}
-
 /// 睡眠分期（String 原始值，保证持久化解码稳定）
 enum SleepStage: String, Codable {
     case deep
     case light
+    case rem
     case awake
     case unspecified
 }
@@ -66,7 +55,7 @@ struct DaySummary {
     var stepSlots: [Int]?
     /// 血氧样本（历史曲线待下一批接入大数据通道）
     var spo2: [TimedValue]
-    /// 压力样本（opcode 20）
+    /// 压力样本（opcode 55 压力序列）
     var pressure: [TimedValue]
     /// 体温样本（历史曲线待下一批接入大数据通道）
     var temperature: [TimedValue]
@@ -79,18 +68,20 @@ struct DaySummary {
         return Int(s.rounded())
     }
 
-    /// 各分期时长（分钟）：深睡 / 浅睡 / 清醒
-    var sleepStageMinutes: (deep: Int, light: Int, awake: Int) {
-        var deep = 0.0, light = 0.0, awake = 0.0
+    /// 各分期时长（分钟）：深睡 / 浅睡 / REM / 清醒
+    var sleepStageMinutes: (deep: Int, light: Int, rem: Int, awake: Int) {
+        var deep = 0.0, light = 0.0, rem = 0.0, awake = 0.0
         for b in sleepBlocks {
             switch b.stage {
             case .deep: deep += b.duration
             case .light: light += b.duration
+            case .rem: rem += b.duration
             case .awake: awake += b.duration
             case .unspecified: light += b.duration
             }
         }
-        return (Int((deep / 60).rounded()), Int((light / 60).rounded()), Int((awake / 60).rounded()))
+        return (Int((deep / 60).rounded()), Int((light / 60).rounded()),
+                Int((rem / 60).rounded()), Int((awake / 60).rounded()))
     }
 
     /// 睡眠窗口内平均心率

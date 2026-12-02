@@ -1,0 +1,190 @@
+import Foundation
+
+// MARK: - 大数据通道（规格 §2.5）
+// 独立串口服务 de5bf728（写 de5bf72a / 通知 de5bf729），信封与分块重组对应
+// LargeDataHandler.A / LargeDataParser；睡眠天块布局对应 LargeDataHandler.q0/o0。
+// 真机验证：睡眠请求 action=39 payload=[daysBack, 1] → 同时回 39（正常睡眠）与 62（小睡）两股流。
+
+enum LargeDataCodec {
+    /// CRC16.calcCrc16 移植：init 0xFFFF，反射多项式 0xA001，无最终异或
+    static func crc16(_ data: Data) -> UInt16 {
+        var crc: UInt16 = 0xFFFF
+        for byte in data {
+            crc ^= UInt16(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xA001 : crc >> 1
+            }
+        }
+        return crc
+    }
+
+    /// 信封（LargeDataHandler.A）：[0xBC][action][len16 LE][crc16(payload) LE][payload]
+    static func encodeFrame(action: UInt8, payload: Data) -> Data {
+        var frame = Data([0xBC, action])
+        frame.append(contentsOf: le16(UInt16(payload.count)))
+        frame.append(contentsOf: le16(crc16(payload)))
+        frame.append(payload)
+        return frame
+    }
+
+    /// 睡眠请求载荷（P0）：[daysBack, 1]
+    static func sleepPayload(daysBack: Int) -> Data {
+        Data([UInt8(clamping: daysBack), 0x01])
+    }
+
+    static func le16(_ v: UInt16) -> [UInt8] {
+        [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF)]
+    }
+}
+
+/// 大数据分块重组（LargeDataParser 移植）：
+/// 以 0xBC 开头的块为起始块（记 expected = 帧[2..4] LE），后续块拼接，
+/// 总长-6 == expected 时整帧完成；溢出复位。
+struct LargeDataReassembler {
+    private var buffer = Data()
+    private var expected = 0
+    private var assembling = false
+
+    mutating func feed(_ chunk: Data) -> [Data] {
+        var frames: [Data] = []
+        if chunk.count >= 6, chunk[chunk.startIndex] == 0xBC {
+            expected = Int(chunk[chunk.index(chunk.startIndex, offsetBy: 2)])
+                | (Int(chunk[chunk.index(chunk.startIndex, offsetBy: 3)]) << 8)
+            buffer = chunk
+            if buffer.count - 6 >= expected {
+                frames.append(buffer)
+                reset()
+            } else {
+                assembling = true
+            }
+            return frames
+        }
+        guard assembling else { return frames } // 孤儿分片丢弃
+        buffer.append(chunk)
+        let got = buffer.count - 6
+        if got == expected {
+            frames.append(buffer)
+            reset()
+        } else if got > expected {
+            reset()
+        }
+        return frames
+    }
+
+    mutating func reset() {
+        buffer = Data()
+        expected = 0
+        assembling = false
+    }
+}
+
+// MARK: - 睡眠大数据天块（LargeDataHandler.q0/o0 共用布局）
+
+struct SleepBigDay {
+    /// 天偏移（0 = 当天，天块内 dayIndex）
+    var dayIndex: Int
+    /// 入睡/醒来：当日分钟数（醒来 <= 入睡 表示跨午夜）
+    var startMin: Int
+    var endMin: Int
+    /// 分期对 [t, d]：t = 类型码（3=深睡 2=浅睡 4=REM 5=清醒 0/1=其他），d = 时长分钟
+    var segments: [(type: Int, minutes: Int)]
+}
+
+enum SleepBigDataParser {
+    /// 整帧（含 0xBC 信封）→ 天块列表。
+    /// 天块：[dayIndex][dayLength=块长-2][入睡min LE16][醒来min LE16]([t][d])*
+    static func parse(_ frame: Data) -> [SleepBigDay] {
+        var days: [SleepBigDay] = []
+        guard frame.count >= 8 else { return days }
+        let b = [UInt8](frame)
+        var pos = 7
+        while pos + 2 <= b.count {
+            let dayIndex = Int(b[pos])
+            let dayLength = Int(b[pos + 1])
+            let blockEnd = min(pos + dayLength + 2, b.count)
+            let block = Array(b[pos..<blockEnd])
+            guard block.count >= 6 else { break }
+            let startMin = Int(block[2]) | (Int(block[3]) << 8)
+            let endMin = Int(block[4]) | (Int(block[5]) << 8)
+            var segments: [(type: Int, minutes: Int)] = []
+            var i = 6
+            while i + 1 < block.count {
+                let t = Int(Int8(bitPattern: block[i]))
+                segments.append((t, Int(block[i + 1])))
+                i += 2
+            }
+            days.append(SleepBigDay(dayIndex: dayIndex, startMin: startMin, endMin: endMin, segments: segments))
+            pos += dayLength + 2
+        }
+        return days
+    }
+
+    /// 设备分期类型码 → 睡眠分期（L6()/y0() 映射链 + 真机对照验证）
+    static func stage(_ code: Int) -> SleepStage {
+        switch code {
+        case 3: return .deep
+        case 2: return .light
+        case 4: return .rem
+        case 5: return .awake
+        default: return .unspecified   // 0/1：官方 App 亦映射为占位
+        }
+    }
+}
+
+/// 串口帧收集器：喂通知分片，重组整帧；39（正常睡眠）与 62（小睡）两股流齐或超时即完成
+final class SerialFrameCollector {
+    private let lock = NSLock()
+    private var reasm = LargeDataReassembler()
+    private var frames: [Data] = []
+    private var continuation: CheckedContinuation<[Data], Never>?
+    private var finished = false
+
+    /// 由 BLE 串口通知回调调用
+    func feed(_ chunk: Data) {
+        lock.lock()
+        frames.append(contentsOf: reasm.feed(chunk))
+        let actions = Set(frames.map { Int($0[$0.index($0.startIndex, offsetBy: 1)]) })
+        let complete = actions.isSuperset(of: [39, 62])
+        let snapshot = frames
+        var cont: CheckedContinuation<[Data], Never>?
+        if complete, !finished {
+            finished = true
+            cont = continuation
+            continuation = nil
+        }
+        lock.unlock()
+        cont?.resume(returning: snapshot)
+    }
+
+    /// 等待完成（两股流齐）或超时，返回已收集的整帧
+    func wait(timeout: TimeInterval) async -> [Data] {
+        await withCheckedContinuation { cont in
+            lock.lock()
+            if finished {
+                let snapshot = frames
+                lock.unlock()
+                cont.resume(returning: snapshot)
+                return
+            }
+            continuation = cont
+            lock.unlock()
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                self.finish()
+            }
+        }
+    }
+
+    private func finish() {
+        lock.lock()
+        var cont: CheckedContinuation<[Data], Never>?
+        if !finished {
+            finished = true
+            cont = continuation
+            continuation = nil
+        }
+        let snapshot = frames
+        lock.unlock()
+        cont?.resume(returning: snapshot)
+    }
+}

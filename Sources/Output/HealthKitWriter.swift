@@ -64,6 +64,7 @@ final class HealthKitWriter {
             switch b.stage {
             case .deep: value = .asleepDeep
             case .light: value = .asleepCore
+            case .rem: value = .asleepREM
             case .awake: value = .awake
             case .unspecified: value = .asleepUnspecified
             }

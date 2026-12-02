@@ -239,52 +239,6 @@ struct HRVParser: ResponseParser {
     }
 }
 
-// MARK: - 睡眠 15 分钟段（opcode 68，对应 ReadSleepDetailsRsp）
-struct SleepParser: ResponseParser {
-    private(set) var segments: [SleepSegmentData] = []
-    private var started = false
-    private var finished = false
-
-    mutating func feed(_ packet: Data) -> Bool {
-        guard !finished else { return true }
-        let b = Array(packet)
-        guard !b.isEmpty else { return false }
-        let tag = Int(b[0])
-
-        if !started {
-            if tag == 0xFF {
-                // 无数据应答
-                finished = true
-                return true
-            }
-            if tag == 0xF0 {
-                // 初始化包：清空列表后继续
-                segments.removeAll()
-                started = true
-                return false
-            }
-        }
-
-        // 数据包：[0]=BCD 年 [1]=BCD 月 [2]=BCD 日 [3]=段号 [4]=分片序号 [5]=总包数 [6..12]=qualities[1..7]
-        guard b.count >= 13 else {
-            finished = true
-            return true
-        }
-        segments.append(SleepSegmentData(
-            timeIndex: Int(Int8(bitPattern: b[3])),
-            kind: Int(b[6]),
-            durationMin: Int(b[7]),
-            quality: Int(b[8])
-        ))
-        // 分片序号 == 总包数-1 时结束
-        if Int(b[4]) == Int(b[5]) - 1 {
-            finished = true
-            return true
-        }
-        return false
-    }
-}
-
 // MARK: - 数据分布（opcode 70，对应 QueryDataDistributionRsp）
 // 单包原始响应：前 4 字节大端位图（哪些天有数据）
 struct DistributionParser: ResponseParser {
@@ -351,47 +305,66 @@ struct AckParser: ResponseParser {
     }
 }
 
-// MARK: - 压力历史（opcode 20，对应 ReadBlePressureRsp）
-// 无分片头：每包一条记录 ——
-//   [0..3] 时间戳（小端"本地纪元秒"，UTC = 值 − 时区偏移）
-//   [4]&0xFF 存储标志   [5]&0xFF 压力值
-// 前 4 字节 == 0xFFFFFFFF → 终止 / 无数据；单次应答最多 50 条（不足 50 条以终止符结束）
-struct PressureHistoryParser: ResponseParser {
-    struct Record {
-        /// 真实 UTC 秒
-        var utcSeconds: Int
-        /// 压力值
-        var value: Int
-        /// 存储标志（语义待真机验证）
-        var flag: Int
+// MARK: - 压力序列（opcode 55，对应 PressureReq/PressureRsp）
+// 真机验证：戒指压力走本命令（opcode 20 是手环通道，戒指不应答）。
+// 载荷分片：
+//   [0]==0x00 头包：[1]=count 总包数，[2]=interval 分钟；count==0 → 无数据
+//   [0]==0x01 首数据包：[1]=dayOffset，[2..]=槽值（12 个）
+//   [0]==n    后续包：[1..]=槽值（13 个）；n == count-1 完成
+//   [0]==0xFF 终止符
+// 槽值 0 = 无数据；槽 n 时刻 = 当日 0 点 + n × interval 分钟
+struct PressureSeriesParser: ResponseParser {
+    struct Parsed {
+        var dayOffset: Int
+        var intervalMin: Int
+        var slots: [Int]
     }
 
-    private(set) var records: [Record] = []
+    private var count = 0
+    private var interval = 30
+    private var buffer: [Int] = []
+    private var dayOffset = -1
     private var finished = false
+
+    private(set) var result = Parsed(dayOffset: -1, intervalMin: 30, slots: [])
 
     mutating func feed(_ packet: Data) -> Bool {
         guard !finished else { return true }
         let b = Array(packet)
-        guard b.count >= 6 else {
-            // 长度不足按终止处理（防挂起）
-            finished = true
+        guard !b.isEmpty else {
+            finish()
             return true
         }
-        if b[0] == 0xFF, b[1] == 0xFF, b[2] == 0xFF, b[3] == 0xFF {
-            finished = true
+        let idx = Int(b[0])
+
+        if idx == 0xFF {
+            finish()
             return true
         }
-        let deviceSec = Int32(bitPattern: FrameCodec.u32LE(b, 0))
-        records.append(Record(
-            utcSeconds: DeviceTime.utcSeconds(fromDevice: Int(deviceSec)),
-            value: Int(b[5]),
-            flag: Int(b[4])
-        ))
-        if records.count >= 50 {
-            finished = true
-            return true
+        switch idx {
+        case 0:
+            count = Int(b[1])
+            interval = (b.count > 2 && b[2] != 0) ? Int(b[2]) : 30
+            if count == 0 {
+                finish()
+                return true
+            }
+        case 1:
+            dayOffset = Int(Int8(bitPattern: b[1]))
+            buffer.append(contentsOf: b.dropFirst(2).map(Int.init))
+        default:
+            buffer.append(contentsOf: b.dropFirst().map(Int.init))
+            if idx == count - 1 {
+                finish()
+                return true
+            }
         }
         return false
+    }
+
+    private mutating func finish() {
+        finished = true
+        result = Parsed(dayOffset: dayOffset, intervalMin: interval, slots: buffer)
     }
 }
 

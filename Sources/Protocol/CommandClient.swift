@@ -84,7 +84,7 @@ final class CommandClient {
                     }
                     return
                 }
-                if box.parser.feed(Array(bytes[1...14])) {
+                if box.parser.feed(Data(bytes[1...14])) {
                     gate.runOnce {
                         self.ble.onNotification = nil
                         continuation.resume(returning: box.parser)

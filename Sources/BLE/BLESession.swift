@@ -26,6 +26,10 @@ final class BLESession: NSObject, ObservableObject {
     static let serviceUUID = CBUUID(string: "6e40fff0-b5a3-f393-e0a9-e50e24dcca9e")
     static let writeUUID = CBUUID(string: "6e400002-b5a3-f393-e0a9-e50e24dcca9e")
     static let notifyUUID = CBUUID(string: "6e400003-b5a3-f393-e0a9-e50e24dcca9e")
+    /// 大数据串口服务（睡眠等，规格 §2.5）
+    static let serialServiceUUID = CBUUID(string: "de5bf728-d711-4e47-af26-65e3012a5dc7")
+    static let serialWriteUUID = CBUUID(string: "de5bf72a-d711-4e47-af26-65e3012a5dc7")
+    static let serialNotifyUUID = CBUUID(string: "de5bf729-d711-4e47-af26-65e3012a5dc7")
     static let deviceInfoServiceUUID = CBUUID(string: "180A")
     static let firmwareRevisionUUID = CBUUID(string: "2A26")
     static let hardwareRevisionUUID = CBUUID(string: "2A27")
@@ -45,6 +49,8 @@ final class BLESession: NSObject, ObservableObject {
 
     /// 通知数据回调（由命令层接管）
     var onNotification: ((Data) -> Void)?
+    /// 大数据串口通知回调（由大数据层接管）
+    var onSerialNotification: ((Data) -> Void)?
     /// 蓝牙状态变化回调
     var onStateChange: ((LinkState) -> Void)?
 
@@ -52,6 +58,8 @@ final class BLESession: NSObject, ObservableObject {
     private var peripheral: CBPeripheral?
     private var writeChar: CBCharacteristic?
     private var notifyChar: CBCharacteristic?
+    private var serialWriteChar: CBCharacteristic?
+    private var serialNotifyChar: CBCharacteristic?
     private var wantConnected = false
     private var restoreID = "icu.leaptic.ble.restore"
     /// 扫描到的外设缓存（按 UUID 索引，供 connect(to:) 使用）
@@ -110,6 +118,8 @@ final class BLESession: NSObject, ObservableObject {
         peripheral = nil
         writeChar = nil
         notifyChar = nil
+        serialWriteChar = nil
+        serialNotifyChar = nil
         setState(.idle)
     }
 
@@ -123,6 +133,8 @@ final class BLESession: NSObject, ObservableObject {
         }
         writeChar = nil
         notifyChar = nil
+        serialWriteChar = nil
+        serialNotifyChar = nil
         scan()
     }
 
@@ -132,6 +144,16 @@ final class BLESession: NSObject, ObservableObject {
         let type: CBCharacteristicWriteType = c.properties.contains(.write) ? .withResponse : .withoutResponse
         p.writeValue(data, for: c, type: type)
     }
+
+    /// 写大数据帧到串口特征 de5bf72a
+    func sendSerial(_ data: Data) {
+        guard let p = peripheral, let c = serialWriteChar else { return }
+        let type: CBCharacteristicWriteType = c.properties.contains(.write) ? .withResponse : .withoutResponse
+        p.writeValue(data, for: c, type: type)
+    }
+
+    /// 大数据串口通道就绪（旧固件可能没有该服务）
+    var isSerialReady: Bool { serialWriteChar != nil && serialNotifyChar != nil }
 
     var isReady: Bool { state == .ready }
 
@@ -205,7 +227,7 @@ extension BLESession: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        peripheral.discoverServices([Self.serviceUUID, Self.deviceInfoServiceUUID])
+        peripheral.discoverServices([Self.serviceUUID, Self.serialServiceUUID, Self.deviceInfoServiceUUID])
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
@@ -221,6 +243,8 @@ extension BLESession: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         writeChar = nil
         notifyChar = nil
+        serialWriteChar = nil
+        serialNotifyChar = nil
         if wantConnected {
             setState(.connecting)
             // 断线自动重连：先按原外设直连（快）；10 秒未连上则回退全量扫描，
@@ -244,6 +268,8 @@ extension BLESession: CBPeripheralDelegate {
         for s in services {
             if s.uuid == Self.serviceUUID {
                 peripheral.discoverCharacteristics([Self.writeUUID, Self.notifyUUID], for: s)
+            } else if s.uuid == Self.serialServiceUUID {
+                peripheral.discoverCharacteristics([Self.serialWriteUUID, Self.serialNotifyUUID], for: s)
             } else if s.uuid == Self.deviceInfoServiceUUID {
                 peripheral.discoverCharacteristics([Self.firmwareRevisionUUID, Self.hardwareRevisionUUID], for: s)
             }
@@ -259,6 +285,11 @@ extension BLESession: CBPeripheralDelegate {
             case Self.notifyUUID:
                 notifyChar = c
                 // 使能通知（写 CCCD 0x2902）
+                peripheral.setNotifyValue(true, for: c)
+            case Self.serialWriteUUID:
+                serialWriteChar = c
+            case Self.serialNotifyUUID:
+                serialNotifyChar = c
                 peripheral.setNotifyValue(true, for: c)
             case Self.firmwareRevisionUUID:
                 peripheral.readValue(for: c)
@@ -286,6 +317,8 @@ extension BLESession: CBPeripheralDelegate {
         switch characteristic.uuid {
         case Self.notifyUUID:
             onNotification?(data)
+        case Self.serialNotifyUUID:
+            onSerialNotification?(data)
         case Self.firmwareRevisionUUID:
             firmware = String(data: data, encoding: .utf8)
         case Self.hardwareRevisionUUID:

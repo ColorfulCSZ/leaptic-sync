@@ -39,17 +39,16 @@ enum RingOpcode: UInt8 {
     case battery = 3            // 电量
     case setPhoneOS = 4         // 设置手机 OS
     case bindSuccess = 16       // 绑定成功（真机验证需要时才发）
-    case pressureHistory = 20   // 读压力历史（短命令，一次 50 条）
     case heartRateHistory = 21  // 读心率历史
     case heartRateSetting = 22  // 心率监测开关/间隔（MixtureReq）
     case realTimeHeartRate = 30 // 实时心率
     case findDevice = 80        // 找设备（让戒指震动，payload 55 AA）
     case spo2Setting = 44       // 血氧监测开关（MixtureReq）
     case stepsDetail = 67       // 某日步数明细（15 分钟段）
-    case sleepDetails = 68      // 读睡眠（15 分钟段）
     case dataDistribution = 70  // 数据分布查询
     case stepsToday = 72        // 今日步数
     case pressureSetting = 54   // 压力监测开关（MixtureReq）
+    case pressureSeries = 55    // 读压力序列（PressureReq，官方 App 戒指压力通道）
     case hrvEnable = 56         // HRV 开关（MixtureReq）
     case hrv = 57               // 读 HRV
     case sugarLipidsSetting = 58 // 血糖/体温/情绪等设置（MixtureReq，体温子命令 3）
@@ -96,11 +95,6 @@ enum FrameCodec {
         [UInt8(clamping: dayOffset)]
     }
 
-    /// 睡眠（opcode 68）：[dayOffset, 0x0F, segStart, segEnd]，0..95 共 96 段
-    static func sleepPayload(dayOffset: Int) -> [UInt8] {
-        [UInt8(clamping: dayOffset), 0x0F, 0, 95]
-    }
-
     // MARK: 监测设置（均为 MixtureReq：[子命令][参数…]，ACK 应答）
 
     /// 心率监测设置（opcode 22，HeartRateSettingReq）：
@@ -131,12 +125,11 @@ enum FrameCodec {
         [0x03, 0x02, enabled ? 0x01 : 0x00, enabled ? 0x01 : 0x00]
     }
 
-    // MARK: 步数 / 压力历史
+    // MARK: 步数 / 压力序列
 
-    /// 压力历史（opcode 20，ReadPressureReq）：
-    /// [起始时间戳 4B 小端"设备用秒", 0, 50]，一次最多 50 条
-    static func pressureHistoryPayload(startDeviceSeconds: Int) -> [UInt8] {
-        le32(UInt32(bitPattern: Int32(startDeviceSeconds))) + [0, 50]
+    /// 压力序列（opcode 55，PressureReq）：1 字节 dayOffset
+    static func pressureSeriesPayload(dayOffset: Int) -> [UInt8] {
+        [UInt8(clamping: dayOffset)]
     }
 
     /// 步数明细（opcode 67，ReadDetailSportDataReq）：[dayOffset, 15, segStart, segEnd, 1]

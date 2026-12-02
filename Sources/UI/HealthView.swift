@@ -191,7 +191,7 @@ struct HealthView: View {
             } else {
                 SleepStageBar(blocks: s.sleepBlocks)
                 let m = s.sleepStageMinutes
-                Text("深睡 \(m.deep) 分 · 浅睡 \(m.light) 分 · 清醒 \(m.awake) 分")
+                Text("深睡 \(m.deep) 分 · 浅睡 \(m.light) 分 · REM \(m.rem) 分 · 清醒 \(m.awake) 分")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -478,6 +478,7 @@ struct SleepStageBar: View {
                 HStack(spacing: 14) {
                     legend(.deep, "深睡")
                     legend(.light, "浅睡")
+                    legend(.rem, "REM")
                     legend(.awake, "清醒")
                 }
                 .font(.caption2)
@@ -498,6 +499,7 @@ struct SleepStageBar: View {
         switch stage {
         case .deep: return .indigo
         case .light: return .blue
+        case .rem: return .purple
         case .awake: return .orange
         case .unspecified: return .gray
         }
