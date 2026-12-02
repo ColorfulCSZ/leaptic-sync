@@ -112,7 +112,7 @@ struct SettingsView: View {
                         Text("每 \(m) 分钟").tag(m)
                     }
                 }
-                Text("打开 App、戒指连上时会自动同步；此间隔控制前台自动快拉当日心率 / HRV / 步数 / 压力的频率。")
+                Text("打开 App、戒指连上时会自动同步（后台蓝牙唤醒时会快拉当日心率 / HRV / 压力）；此间隔控制前台自动快拉的频率。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }

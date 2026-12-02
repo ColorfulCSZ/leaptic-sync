@@ -57,15 +57,14 @@ struct IntervalsClient {
         doc["sleepSecs"] = summary.sleepingSeconds
         // sleepScore 暂不估算（待 Phase 3 用官方数据校准后再补）
 
-        // 3) PUT 回写
+        // 3) PUT 回写（后台会话：App 被挂起/回收后系统仍会把请求发完）
         var putReq = URLRequest(url: url)
         applyCommon(&putReq)
         putReq.httpMethod = "PUT"
-        putReq.httpBody = try JSONSerialization.data(withJSONObject: doc)
-        let (_, resp) = try await URLSession.shared.data(for: putReq)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
-            throw IntervalsError(errorDescription: "Intervals.icu 返回 HTTP \(code)")
+        let body = try JSONSerialization.data(withJSONObject: doc)
+        let status = try await BackgroundTransfer.shared.upload(putReq, body: body)
+        guard (200..<300).contains(status) else {
+            throw IntervalsError(errorDescription: "Intervals.icu 返回 HTTP \(status)")
         }
     }
 

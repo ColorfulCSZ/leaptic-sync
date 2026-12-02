@@ -7,6 +7,7 @@ struct LocalStore {
         case athleteId = "intervals.athleteId"
         case backfillDays = "sync.backfillDays"
         case lastSyncDate = "sync.lastSyncDate"
+        case lastFullSyncDate = "sync.lastFullSyncDate"
         case autoSyncMinutes = "sync.autoSyncMinutes"
         // 戒指监测开关（设置页写入，SyncEngine 下发设备）
         case hrMonitorEnabled = "device.hrMonitorEnabled"
@@ -44,6 +45,12 @@ struct LocalStore {
     var lastSyncDate: Date? {
         get { defaults.object(forKey: Key.lastSyncDate.rawValue) as? Date }
         set { defaults.set(newValue, forKey: Key.lastSyncDate.rawValue) }
+    }
+
+    /// 上次完整同步时间（后台快拉不影响它；打开 App 的完整同步按此节流）
+    var lastFullSyncDate: Date? {
+        get { defaults.object(forKey: Key.lastFullSyncDate.rawValue) as? Date }
+        set { defaults.set(newValue, forKey: Key.lastFullSyncDate.rawValue) }
     }
 
     /// 自动刷新间隔（分钟）：App 在前台时按该间隔自动拉取当日心率/HRV/步数/压力。0 = 关闭，默认 10

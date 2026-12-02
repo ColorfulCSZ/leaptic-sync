@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 // MARK: - 同步编排（规格 §6）
 // 时序：校时(1) → 下发监测设置(22/56/44/54/58) → 数据分布(70) → 睡眠大数据(action 39/62)
@@ -60,13 +61,22 @@ final class SyncEngine: ObservableObject {
 
     // MARK: - 自动同步（打开 App 即有数据，无须手动点）
 
-    /// 自动同步入口：距上次成功同步 < 10 分钟则跳过（手动同步不受此限制）
+    /// 自动同步入口（打开 App / 戒指连上 / 后台蓝牙唤醒）：
+    /// 前台跑完整同步（距上次完整同步 < 10 分钟跳过）；
+    /// 后台只快拉当日（命令少，趁系统给的执行窗口跑完，距上次任意同步 < 10 分钟跳过）
     private func autoSync() {
         guard !isSyncing, !commandBusy else { return }
-        if let t = lastSync, Date().timeIntervalSince(t) < 600 {
-            return
+        if UIApplication.shared.applicationState == .active {
+            if let t = store.lastFullSyncDate, Date().timeIntervalSince(t) < 600 {
+                return
+            }
+            Task { await syncNow() }
+        } else {
+            if let t = lastSync, Date().timeIntervalSince(t) < 600 {
+                return
+            }
+            Task { await syncNow(quick: true) }
         }
-        Task { await syncNow() }
     }
 
     /// 自选分钟级自动刷新：前台按设置间隔（关闭/1/5/10/30/60 分钟）快拉当日心率/HRV/步数/压力。
@@ -92,9 +102,11 @@ final class SyncEngine: ObservableObject {
         }
     }
 
-    /// 手动/自动触发一次完整同步；quick = true 只快拉当日（自动刷新用，命令量小）
+    /// 手动/自动触发同步；quick = true 或 App 在后台时为"当日快拉"（命令量小，后台窗口内跑完），
+    /// 后台快拉跳过睡眠大数据与设置下发（长任务留前台）；多天补拉仅完整同步做
     func syncNow(quick: Bool = false) async {
         guard !isSyncing, !commandBusy else { return }
+        let quickMode = quick || UIApplication.shared.applicationState != .active
         isSyncing = true
         commandBusy = true
         defer {
@@ -103,11 +115,11 @@ final class SyncEngine: ObservableObject {
         }
 
         do {
-            // 1. 连接（未连接则等待扫描+连接完成）
+            // 1. 连接（未连接则等待扫描+连接完成；后台窗口短，快拉给短超时）
             if !ble.isReady {
                 phase = .syncing("正在连接戒指…")
                 ble.start()
-                try await waitUntilReady(timeout: 30)
+                try await waitUntilReady(timeout: quickMode ? 10 : 30)
             }
 
             // 2. 校时（设备时间是所有数据的基准；可能无应答，不视为失败）
@@ -120,25 +132,36 @@ final class SyncEngine: ObservableObject {
                 makeParser: { AckParser() }
             )
 
-            // 3. 下发监测设置（失败不致命；每次同步自动应用设置页配置）
-            await sendSettings(quiet: true)
+            // 3. 下发监测设置（失败不致命；完整同步自动应用设置页配置，快拉跳过省命令）
+            if !quickMode {
+                await sendSettings(quiet: true)
+            }
 
             // 4. 数据分布：判断哪些 dayOffset 有数据。
             // 查询失败不中断同步——按"每天都有数据"处理（无数据的天会返回空/终止符），
-            // 保证断流后重连仍能补到数据
-            phase = .syncing("查询数据分布…")
-            let distribution = (try? await commands.execute(
-                .dataDistribution,
-                timeout: 5
-            ) { DistributionParser() }) ?? DistributionParser.allData()
+            // 保证断流后重连仍能补到数据；快拉只有今天，跳过这一步省一条命令
+            let distribution: DistributionParser
+            if quickMode {
+                distribution = DistributionParser.allData()
+            } else {
+                phase = .syncing("查询数据分布…")
+                distribution = (try? await commands.execute(
+                    .dataDistribution,
+                    timeout: 5
+                ) { DistributionParser() }) ?? DistributionParser.allData()
+            }
 
-            let days = quick ? 1 : store.backfillDays
+            let days = quickMode ? 1 : store.backfillDays
             var summaries: [DaySummary] = []
 
             // 5. 睡眠：大数据通道一次拉回全部存档天（action 39 正常睡眠 + 62 小睡），
-            // 按"醒来日 dayOffset"归组；真机已验证分期与起止时间自洽
-            phase = .syncing("同步睡眠…")
-            let sleepByWakeDay = await fetchSleepBigData(daysBack: max(1, days))
+            // 按"醒来日 dayOffset"归组。长任务只在前台完整同步做；
+            // 快拉跳过（合并落盘时保留旧睡眠块，见 RecordStore.merge）
+            var sleepByWakeDay: [Int: [SleepBlock]] = [:]
+            if !quickMode {
+                phase = .syncing("同步睡眠…")
+                sleepByWakeDay = await fetchSleepBigData(daysBack: max(1, days))
+            }
 
             // 6. 按天补拉
             for d in 0..<max(1, days) {
@@ -199,12 +222,12 @@ final class SyncEngine: ObservableObject {
                 )
 
                 // 今日总步数（opcode 72）：明细求和为 0 时兜底
-                if d == 0 {
+                if d == 0, (summary.steps ?? 0) == 0 {
                     let today = (try? await commands.execute(
                         .stepsToday,
                         timeout: 5
                     ) { StepsTodayParser() })?.result
-                    if let total = today?.totalSteps, total > 0, (summary.steps ?? 0) == 0 {
+                    if let total = today?.totalSteps, total > 0 {
                         summary.steps = total
                     }
                 }
@@ -231,12 +254,18 @@ final class SyncEngine: ObservableObject {
             if !key.isEmpty {
                 phase = .syncing("上传 Intervals.icu…")
                 let client = IntervalsClient(apiKey: key, athleteId: store.athleteId)
+                // 上传合并后的记录（快拉的空睡眠字段已由 RecordStore.merge 保留旧值，
+                // 避免把 sleepSecs 覆盖成 0）；PUT 走后台会话，App 挂起后系统也会发完
                 for s in summaries {
-                    try? await client.upload(summary: s)
+                    let merged = records.first { $0.wellnessDate == s.wellnessDate } ?? s
+                    try? await client.upload(summary: merged)
                 }
             }
 
             store.lastSyncDate = Date()
+            if !quickMode {
+                store.lastFullSyncDate = Date()
+            }
             lastSync = Date()
             firmware = ble.firmware
             phase = .done
