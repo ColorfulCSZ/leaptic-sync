@@ -81,7 +81,11 @@ struct HeartRateParser: ResponseParser {
     }
 
     private mutating func appendSamples(_ samples: [UInt8]) {
-        for s in samples where writeIndex < buffer.count {
+        // 与原版 ReadHeartRateRsp.f() 一致：缓冲区按需扩容（起始槽位 + 新样本），不得丢样本
+        for s in samples {
+            if writeIndex >= buffer.count {
+                buffer.append(contentsOf: [UInt8](repeating: 0, count: max(13, writeIndex + 1 - buffer.count)))
+            }
             buffer[writeIndex] = s
             writeIndex += 1
         }
@@ -90,12 +94,21 @@ struct HeartRateParser: ResponseParser {
     private mutating func finish() {
         finished = true
         var slots = [Int](repeating: 0, count: 288)
-        // 槽距：与安卓一致按 interval/5 折算（默认 5 分钟 = 1 槽）
-        let stride = max(1, interval / 5)
+        // 与原版 i() 一致：缓冲区索引即槽位（当日第 n 个 interval 样本），直接拷贝。
+        // 不做 interval/5 折算——UI 与 HealthKit 均按 索引 × interval 计算时刻。
         for (n, v) in buffer.enumerated() {
-            let slot = n * stride
-            if slot >= 288 { break }
-            slots[slot] = Int(v)
+            if n >= 288 { break }
+            slots[n] = Int(v)
+        }
+        // 今天：截断到当前时刻（防设备返回未来脏数据）
+        if dayOffset == 0 {
+            let now = Calendar.current.dateComponents([.hour, .minute], from: Date())
+            let cutoff = (((now.hour ?? 0) * 60 + (now.minute ?? 0)) / interval) + 1
+            if cutoff < slots.count {
+                for i in cutoff..<slots.count where slots[i] != 0 {
+                    slots[i] = 0
+                }
+            }
         }
         result = Parsed(startUTC: startUTC, intervalMinutes: interval, slots: slots)
     }
@@ -277,6 +290,13 @@ struct SleepParser: ResponseParser {
 struct DistributionParser: ResponseParser {
     private(set) var bitmap: UInt32 = 0
     private var finished = false
+
+    /// 分布查询失败时的兜底：假定每天都有数据（无数据的天返回空包，代价很小）
+    static func allData() -> DistributionParser {
+        var p = DistributionParser()
+        p.bitmap = .max
+        return p
+    }
 
     mutating func feed(_ packet: Data) -> Bool {
         guard !finished else { return true }

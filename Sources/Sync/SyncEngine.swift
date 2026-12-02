@@ -81,8 +81,13 @@ final class SyncEngine: ObservableObject {
             repeats: true
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.ble.isReady, !self.isSyncing, !self.commandBusy else { return }
-                await self.syncNow(quick: true)
+                guard let self, !self.isSyncing, !self.commandBusy else { return }
+                if self.ble.isReady {
+                    await self.syncNow(quick: true)
+                } else {
+                    // 断线了：触发重连（连上后 onStateChange→ready 会自动同步）
+                    self.ble.recover()
+                }
             }
         }
     }
@@ -118,12 +123,14 @@ final class SyncEngine: ObservableObject {
             // 3. 下发监测设置（失败不致命；每次同步自动应用设置页配置）
             await sendSettings(quiet: true)
 
-            // 4. 数据分布：判断哪些 dayOffset 有数据
+            // 4. 数据分布：判断哪些 dayOffset 有数据。
+            // 查询失败不中断同步——按"每天都有数据"处理（无数据的天会返回空/终止符），
+            // 保证断流后重连仍能补到数据
             phase = .syncing("查询数据分布…")
-            let distribution = try await commands.execute(
+            let distribution = (try? await commands.execute(
                 .dataDistribution,
                 timeout: 5
-            ) { DistributionParser() }
+            ) { DistributionParser() }) ?? DistributionParser.allData()
 
             let days = quick ? 1 : store.backfillDays
             var summaries: [DaySummary] = []

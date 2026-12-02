@@ -113,6 +113,19 @@ final class BLESession: NSObject, ObservableObject {
         setState(.idle)
     }
 
+    /// 断线恢复：放弃旧外设引用，重新扫描后按名称/记住的设备自动连。
+    /// 比 central.connect(旧外设) 可靠——设备地址轮换或重启后旧引用永远连不上。
+    func recover() {
+        wantConnected = true
+        if let p = peripheral, state != .ready {
+            central.cancelPeripheralConnection(p)
+            peripheral = nil
+        }
+        writeChar = nil
+        notifyChar = nil
+        scan()
+    }
+
     /// 写请求帧到 6e400002（特征支持 Write 时用 withResponse，否则降级无响应写）
     func send(_ data: Data) {
         guard let p = peripheral, let c = writeChar else { return }
@@ -210,8 +223,14 @@ extension BLESession: CBCentralManagerDelegate {
         notifyChar = nil
         if wantConnected {
             setState(.connecting)
-            // 断线自动重连
+            // 断线自动重连：先按原外设直连（快）；10 秒未连上则回退全量扫描，
+            // 防设备地址轮换后直连永远挂起（表现为"一直连接中"）
             central.connect(peripheral, options: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+                guard let self, self.wantConnected,
+                      self.state != .ready, self.state != .idle else { return }
+                self.recover()
+            }
         } else {
             setState(.idle)
         }
