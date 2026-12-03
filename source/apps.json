@@ -15,7 +15,7 @@
       "beta": false,
       "version": "0.2.1.34",
       "versionDate": "2026-12-03T03:57:12.0000000Z",
-      "versionDescription": "同步增强：Intervals.icu 上传补全睡眠分期秒数（深睡/浅睡/REM/清醒）与当日步数；心率/HRV 刷新频率可调（设备端采集间隔 + App 自动刷新间隔设置页均可改）。",
+      "versionDescription": "曲线详情页支持点按/拖动：吸附最近数据点并显示时间与数值刻度（日/周/月视图全部生效）。",
       "downloadURL": "https://github.com/ColorfulCSZ/leaptic-sync/releases/latest/download/Leaptic.ipa",
       "size": 627067,
       "versions": [

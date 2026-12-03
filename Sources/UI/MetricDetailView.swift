@@ -118,59 +118,22 @@ struct MetricDetailView: View {
         }
     }
 
-    /// 日视图曲线；静息心率叠加全天心率 + 阈值线
+    /// 日视图曲线；静息心率叠加全天心率 + 阈值线；点按/拖动显示时间与数值
     @ViewBuilder
     private func dayChart(_ pts: [ChartPoint], s: DaySummary) -> some View {
         if metric == .restingHR, let r = s.restingHR {
-            Chart {
-                ForEach(pts) { p in
-                    LineMark(x: .value("时间", p.date), y: .value("心率", p.value))
-                        .foregroundStyle(.red.opacity(0.6))
-                        .interpolationMethod(.monotone)
-                }
-                RuleMark(y: .value("静息", Double(r)))
-                    .foregroundStyle(.pink.opacity(0.6))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                PointMark(x: .value("日", s.dayStart.addingTimeInterval(43200)),
-                          y: .value("静息", Double(r)))
-                    .foregroundStyle(.pink)
-            }
-            .frame(height: 220)
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .secondarySystemBackground)))
+            ScrubChart(points: pts, color: .red, unit: "", rule: (Double(r), .pink))
         } else {
-            Chart(pts) { p in
-                LineMark(x: .value("时间", p.date), y: .value(metric.rawValue, p.value))
-                    .foregroundStyle(metric.color)
-                    .interpolationMethod(.monotone)
-            }
-            .frame(height: 220)
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .secondarySystemBackground)))
+            ScrubChart(points: pts, color: metric.color, unit: metric.unit)
         }
     }
 
     @ViewBuilder
     private func aggregateChart(_ pts: [ChartPoint]) -> some View {
         if metric == .sleep {
-            Chart(pts) { p in
-                BarMark(x: .value("日", p.date), y: .value(metric.rawValue, p.value))
-                    .foregroundStyle(metric.color)
-            }
-            .frame(height: 220)
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .secondarySystemBackground)))
+            ScrubChart(points: pts, color: metric.color, unit: "", barStyle: true, dayView: false)
         } else {
-            Chart(pts) { p in
-                LineMark(x: .value("日", p.date), y: .value(metric.rawValue, p.value))
-                    .foregroundStyle(metric.color)
-                    .interpolationMethod(.monotone)
-                PointMark(x: .value("日", p.date), y: .value(metric.rawValue, p.value))
-                    .foregroundStyle(metric.color)
-            }
-            .frame(height: 220)
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .secondarySystemBackground)))
+            ScrubChart(points: pts, color: metric.color, unit: metric.unit, showPoints: true, dayView: false)
         }
     }
 

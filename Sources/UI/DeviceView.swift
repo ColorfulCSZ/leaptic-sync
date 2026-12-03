@@ -123,7 +123,7 @@ struct DeviceView: View {
                         Text(msg).font(.footnote).foregroundColor(.secondary)
                     }
 
-                    Text("间隔越短精度越高、越耗电（默认 5 分钟）；每次同步也会自动应用。")
+                    Text("间隔越短精度越高、越耗电（默认 5 分钟）；关心睡眠期间心率细节可选 1 分钟；每次同步也会自动应用。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
