@@ -11,9 +11,9 @@ on:
 
 jobs:
   build:
-    # macos-latest（arm64）runner 近期容量紧张（任务领不到直接失败）；
-    # macos-13 为 Intel runner，容量充裕，iOS 编译不受影响
-    runs-on: macos-13
+    # macos-13 镜像已于 2025-12-04 退役（标签失效会导致任务永远 queued）；
+    # macos-15 为当前主力 arm64 池（偶发容量拥堵，失败就错峰重推）
+    runs-on: macos-15
     permissions:
       contents: write          # 创建 Release + 回写 source/apps.json
     steps:
