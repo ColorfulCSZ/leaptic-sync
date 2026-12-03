@@ -435,6 +435,40 @@ final class SyncEngine: ObservableObject {
         }
     }
 
+    // MARK: - 实时心率测量（opcode 30：payload[0]=1 开始 / 0 停止；流帧 payload[0]=状态、payload[1]=BPM）
+    // 实测依据：RealTimeHeartRate(commandType=1) req opcode 30（dex 真机验证），
+    // 响应流也是 opcode 30 推送（RealTimeHeartRateRsp.c()==0 正常，f()=BPM）。
+    // 持续流不走 CommandClient（它占 onNotification 到单条命令完成）；
+    // 测量期间独占 onNotification，且与同步互斥（commandBusy）。
+
+    @Published var realTimeHR: Int?
+    private var measuring = false
+
+    func startRealTimeHR() {
+        guard ble.isReady, !commandBusy else { return }
+        measuring = true
+        realTimeHR = nil
+        ble.onNotification = { [weak self] data in
+            guard let self, data.count == 16, data[0] & 0x7F == 30 else { return }
+            let payload = [UInt8](data[1...14])
+            guard payload[0] == 0, payload[1] > 0 else { return }
+            Task { @MainActor in
+                self.realTimeHR = Int(payload[1])
+            }
+        }
+        ble.send(FrameCodec.encodeRequest(opcode: .realTimeHeartRate, payload: [1]))
+    }
+
+    func stopRealTimeHR() {
+        guard measuring else { return }
+        measuring = false
+        ble.onNotification = nil
+        realTimeHR = nil
+        if ble.isReady {
+            ble.send(FrameCodec.encodeRequest(opcode: .realTimeHeartRate, payload: [0]))
+        }
+    }
+
     // MARK: - 步数 / 压力
 
     /// 明细段 → 96 个 15 分钟槽

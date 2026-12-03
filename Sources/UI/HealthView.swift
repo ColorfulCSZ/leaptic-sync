@@ -30,6 +30,16 @@ struct HealthView: View {
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("健康")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    NavigationLink {
+                        RealTimeHRView()
+                    } label: {
+                        Image(systemName: "heart.pulse")
+                            .font(.body.weight(.semibold))
+                    }
+                }
+            }
             .navigationDestination(for: MetricDetail.self) { MetricDetailView(metric: $0) }
         }
     }

@@ -93,7 +93,7 @@ struct ScrubChart: View {
     private static func nearest(toX x: CGFloat, in points: [ChartPoint], proxy: ChartProxy) -> ChartPoint? {
         var best: (point: ChartPoint, dist: CGFloat)?
         for p in points {
-            guard let pos = proxy.position(for: p.date, y: p.value) else { continue }
+            guard let pos = proxy.position(for: (x: p.date, y: p.value)) else { continue }
             let d = abs(pos.x - x)
             if best == nil || d < best!.dist { best = (p, d) }
         }
