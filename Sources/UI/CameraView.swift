@@ -32,7 +32,7 @@ final class CameraController: NSObject, ObservableObject, AVCapturePhotoCaptureD
         guard input == nil else { return }
         session.beginConfiguration()
         session.sessionPreset = .photo
-        if let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: position, for: .video),
+        if let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
            let inp = try? AVCaptureDeviceInput(device: device) {
             session.addInput(inp)
             input = inp
@@ -63,7 +63,7 @@ final class CameraController: NSObject, ObservableObject, AVCapturePhotoCaptureD
         sessionQueue.async { [weak self] in
             guard let self else { return }
             let newPos: AVCaptureDevice.Position = self.position == .back ? .front : .back
-            guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: newPos, for: .video),
+            guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: newPos),
                   let inp = try? AVCaptureDeviceInput(device: device) else { return }
             self.session.beginConfiguration()
             if let old = self.input { self.session.removeInput(old) }
