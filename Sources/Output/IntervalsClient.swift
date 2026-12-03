@@ -54,7 +54,18 @@ struct IntervalsClient {
             doc["hrv"] = ms
             doc["hrvSDNN"] = ms
         }
-        doc["sleepSecs"] = summary.sleepingSeconds
+        if !summary.sleepBlocks.isEmpty {
+            doc["sleepSecs"] = summary.sleepingSeconds
+            // 睡眠分期秒数（Intervals wellness 支持，用于恢复度计算）
+            let stages = summary.sleepStageMinutes
+            doc["deepSecs"] = stages.deep * 60
+            doc["lightSecs"] = stages.light * 60
+            doc["remSecs"] = stages.rem * 60
+            doc["awakeSecs"] = stages.awake * 60
+        }
+        if let steps = summary.steps, steps > 0 {
+            doc["steps"] = steps
+        }
         // sleepScore 暂不估算（待 Phase 3 用官方数据校准后再补）
 
         // 3) PUT 回写（后台会话：App 被挂起/回收后系统仍会把请求发完）

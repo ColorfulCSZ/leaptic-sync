@@ -15,7 +15,7 @@
       "beta": false,
       "version": "0.2.1.33",
       "versionDate": "2026-12-03T02:44:19.0000000Z",
-      "versionDescription": "手机控制接入：相机遥控（戒指按键拍照存相册）、找手机提醒（警笛+弹窗）、按键调试日志（确认触发键码）；含消息推送与来电提醒。",
+      "versionDescription": "同步增强：Intervals.icu 上传补全睡眠分期秒数（深睡/浅睡/REM/清醒）与当日步数；心率/HRV 刷新频率可调（设备端采集间隔 + App 自动刷新间隔设置页均可改）。",
       "downloadURL": "https://github.com/ColorfulCSZ/leaptic-sync/releases/latest/download/Leaptic.ipa",
       "size": 626728,
       "versions": [
