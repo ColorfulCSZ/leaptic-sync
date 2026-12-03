@@ -105,6 +105,73 @@ struct DaySummary {
         return Double(vals.reduce(0, +)) / Double(vals.count)
     }
 
+    /// 睡眠期间估算 HRV（RMSSD-like，毫秒，仅 App 内展示、不写入健康/Intervals）。
+    /// 原理：睡眠窗口内的等间隔心率点反推 RR = 60000/bpm，取相邻差分均方根。
+    /// 注意：分钟级心率已经过设备平均化，估算值系统性偏低，只看趋势、不与真实 HRV 直接比较。
+    var estimatedSleepHRV: Double? {
+        let rrs = sleepRRIntervals
+        guard rrs.count >= 6 else { return nil }
+        var sum = 0.0
+        for k in 0..<(rrs.count - 1) {
+            let d = rrs[k + 1] - rrs[k]
+            sum += d * d
+        }
+        return (sum / Double(rrs.count - 1)).squareRoot()
+    }
+
+    /// 睡眠窗口内的心率点 → RR 序列（毫秒）。跨午夜睡眠只统计当日 0 点以后的部分。
+    var sleepRRIntervals: [Double] {
+        guard let hr = heartRate, hr.intervalMinutes > 0 else { return [] }
+        var rrs: [Double] = []
+        for (i, bpm) in hr.slots.enumerated() where bpm > 0 {
+            let t = dayStart.addingTimeInterval(TimeInterval(i * hr.intervalMinutes * 60))
+            if sleepBlocks.contains(where: { $0.stage != .awake && t >= $0.start && t < $0.end }) {
+                rrs.append(60000 / Double(bpm))
+            }
+        }
+        return rrs
+    }
+
+    /// 睡眠期间心率点（详情页 / 卡片曲线用）
+    static func sleepingHRPoints(_ s: DaySummary) -> [ChartPoint] {
+        guard let hr = s.heartRate, hr.intervalMinutes > 0 else { return [] }
+        var out: [ChartPoint] = []
+        for (i, bpm) in hr.slots.enumerated() where bpm > 0 {
+            let t = s.dayStart.addingTimeInterval(TimeInterval(i * hr.intervalMinutes * 60))
+            if s.sleepBlocks.contains(where: { $0.stage != .awake && t >= $0.start && t < $0.end }) {
+                out.append(ChartPoint(id: i, date: t, value: Double(bpm)))
+            }
+        }
+        return out
+    }
+
+    /// 睡眠期间估算 HRV 滑动序列（窗口 = 连续 window 个睡眠内心率点的局部 RMSSD-like）
+    static func sleepHRVEstimatePoints(_ s: DaySummary, window: Int = 5) -> [ChartPoint] {
+        let pts = s.sleepRRIntervals
+        guard pts.count >= window + 1 else { return [] }
+        guard let hr = s.heartRate, hr.intervalMinutes > 0 else { return [] }
+        // 重建时间戳（sleepRRIntervals 与心率槽一一对应，但为清晰起见独立扫描）
+        var stamps: [Date] = []
+        for (i, bpm) in hr.slots.enumerated() where bpm > 0 {
+            let t = s.dayStart.addingTimeInterval(TimeInterval(i * hr.intervalMinutes * 60))
+            if s.sleepBlocks.contains(where: { $0.stage != .awake && t >= $0.start && t < $0.end }) {
+                stamps.append(t)
+            }
+        }
+        var out: [ChartPoint] = []
+        for i in 0...(pts.count - window) {
+            let w = Array(pts[i..<(i + window)])
+            var sum = 0.0
+            for k in 0..<(w.count - 1) {
+                let d = w[k + 1] - w[k]
+                sum += d * d
+            }
+            let mid = stamps[i + window / 2]
+            out.append(ChartPoint(id: i, date: mid, value: (sum / Double(w.count - 1)).squareRoot()))
+        }
+        return out
+    }
+
     /// 心率统计：全天非零槽的均值 / 最高 / 最低
     var hrStats: (avg: Double, max: Int, min: Int)? {
         guard let hr = heartRate else { return nil }

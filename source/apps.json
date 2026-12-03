@@ -15,7 +15,7 @@
       "beta": false,
       "version": "0.2.1.37",
       "versionDate": "2026-12-03T04:19:53.0000000Z",
-      "versionDescription": "新增实时心率测量页（点按即测、实时 BPM、离开自动停止）；曲线详情页支持点按/拖动显示时间与数值刻度。",
+      "versionDescription": "新增两项睡眠指标：睡眠HRV（估算，由睡眠期间分钟级心率推算 RMSSD-like，仅 App 内展示、不写入健康/Intervals）与睡眠平均心率；健康页各独立卡片 + 详情页日/周/月曲线。",
       "downloadURL": "https://github.com/ColorfulCSZ/leaptic-sync/releases/latest/download/Leaptic.ipa",
       "size": 645020,
       "versions": [

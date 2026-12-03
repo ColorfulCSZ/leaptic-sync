@@ -187,6 +187,20 @@ struct HealthView: View {
                      sub: hrvVals.isEmpty ? nil : "最高 \(hrvVals.max()!) ms",
                      points: s.hrv.map { Self.hrvPoints($0, dayStart: s.dayStart) } ?? [])
 
+                // 睡眠 HRV（估算，仅由睡眠心率推算，不写健康/Intervals）
+                tile(.sleepHRV,
+                     value: s.estimatedSleepHRV.map { String(format: "%.0f", $0) } ?? "—",
+                     unit: "ms",
+                     sub: "由睡眠心率估算，仅看趋势",
+                     points: DaySummary.sleepHRVEstimatePoints(s))
+
+                // 睡眠心率
+                tile(.sleepHR,
+                     value: s.avgSleepingHR.map { String(format: "%.0f", $0) } ?? "—",
+                     unit: "bpm",
+                     sub: "睡眠期间均值",
+                     points: DaySummary.sleepingHRPoints(s))
+
                 // 睡眠
                 let m = s.sleepStageMinutes
                 tile(.sleep,
