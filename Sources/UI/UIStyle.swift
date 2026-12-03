@@ -29,6 +29,8 @@ extension MetricDetail {
         case .heartRate: return "waveform.path.ecg"
         case .restingHR: return "heart.fill"
         case .hrv: return "waveform.path"
+        case .sleepHRV: return "waveform.path.ecg.rectangle"
+        case .sleepHR: return "moon.zzz.fill"
         case .sleep: return "bed.double.fill"
         case .stress: return "gauge"
         case .spo2: return "lungs.fill"
