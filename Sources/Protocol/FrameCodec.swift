@@ -35,6 +35,7 @@ enum DeviceTime {
 
 // MARK: - 请求帧编码（规格 §2.1）
 enum RingOpcode: UInt8 {
+    case camera = 2             // 相机遥控（CameraReq；[4]=进入相机UI [5]=保持常亮 [6]=结束；推送 payload 2=拍照）
     case setTime = 1            // 校时
     case battery = 3            // 电量
     case setPhoneOS = 4         // 设置手机 OS

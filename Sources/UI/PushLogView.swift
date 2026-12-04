@@ -34,7 +34,7 @@ struct PushLogView: View {
                 }
                 .onChange(of: findPhoneOpcode) { DevicePushMonitor.findPhoneOpcode = $0 }
 
-                Text("默认 0x73 / 0x72 是按设备推送候选猜的。在戒指 App 或说明书里确认按键功能后，从下方日志找到对应帧的 opcode 填进来。")
+                Text("已按官方源码确认：拍照推送 = opcode 2（载荷第 1 字节 2=拍照，1=进入相机 3=结束），找手机 = opcode 34，触控手势原始帧 = opcode 115 (0x73)。特殊固件可在上方微调。")
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }

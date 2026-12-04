@@ -114,8 +114,21 @@ final class CameraController: NSObject, ObservableObject, AVCapturePhotoCaptureD
 
 struct CameraView: View {
     @EnvironmentObject var monitor: DevicePushMonitor
+    @EnvironmentObject var ble: BLESession
     @StateObject private var camera = CameraController()
     @Environment(\.dismiss) private var dismiss
+
+    /// 武装戒指相机手势（CameraReq opcode 2：[4]=进入相机UI [5]=保持屏幕常亮）
+    private func armRing() {
+        guard DevicePushMonitor.cameraRemoteEnabled else { return }
+        ble.send(FrameCodec.encodeRequest(opcode: .camera, payload: [0x04]))
+        ble.send(FrameCodec.encodeRequest(opcode: .camera, payload: [0x05]))
+    }
+
+    /// 解除武装（[6]=结束）
+    private func disarmRing() {
+        ble.send(FrameCodec.encodeRequest(opcode: .camera, payload: [0x06]))
+    }
 
     var body: some View {
         ZStack {
@@ -195,8 +208,10 @@ struct CameraView: View {
             camera.configure()
             camera.start()
             monitor.onCameraTrigger = { camera.capture() }
+            armRing()
         }
         .onDisappear {
+            disarmRing()
             camera.stop()
             monitor.onCameraTrigger = nil
         }

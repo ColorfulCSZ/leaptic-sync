@@ -16,6 +16,9 @@ struct LocalStore {
         case spo2Enabled = "device.spo2Enabled"
         case pressureEnabled = "device.pressureEnabled"
         case temperatureEnabled = "device.temperatureEnabled"
+        // 手机控制开关（DevicePushMonitor 读取，与 push.* 键同名）
+        case cameraRemoteEnabled = "push.cameraRemoteEnabled"
+        case findPhoneEnabled = "push.findPhoneEnabled"
         // 占位开关（下一批接入消息推送/闹钟）
         case notifyEnabled = "device.notifyEnabled"
         case alarmEnabled = "device.alarmEnabled"

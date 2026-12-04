@@ -3,9 +3,10 @@ import AVFoundation
 
 // MARK: - 设备推送监听（戒指 → 手机事件）
 // 帧格式 16B [opcode|0x80err][14B 载荷][sum8]；设备主动推送帧 opcode 位不带 0x80。
-// 协议来源：jadx BeanFactory/QCDataParser——FindPhoneRsp/CameraNotifyRsp 的 opcode
-// 是运行时参数编译期不可见，先按最可能值（0x73/0x72，参考规格 §7 设备推送 0x2F/0x72/0x73）
-// 实现，调试日志页真机按一次按键即可确认真实 opcode（每次按下都会记录帧）。
+// opcode 已从 jadx BeanFactory 源码级确认：
+//   2  = CameraNotifyRsp（payload[0]: 1=进入相机UI 2=拍照 3=结束；请求 CameraReq 同 opcode，[4]=武装 [5]=常亮 [6]=结束）
+//   34 = FindPhoneRsp（找手机事件）
+//   115 = DeviceNotifyRsp（0x73 触控手势原始事件通道）
 @MainActor
 final class DevicePushMonitor: ObservableObject {
     static let shared = DevicePushMonitor()
@@ -26,14 +27,25 @@ final class DevicePushMonitor: ObservableObject {
     /// 相机触发回调（CameraView 挂接）
     var onCameraTrigger: (() -> Void)?
 
-    /// 触发 opcode（UserDefaults 可调，默认按设备推送候选；真机确认后固化）
+    /// 触发 opcode（BeanFactory 源码确认值；仍保留 UserDefaults 便于特殊固件覆盖）
     static var cameraOpcode: Int {
-        get { UserDefaults.standard.object(forKey: "push.cameraOpcode") as? Int ?? 115 }
+        get { UserDefaults.standard.object(forKey: "push.cameraOpcode") as? Int ?? 2 }
         set { UserDefaults.standard.set(newValue, forKey: "push.cameraOpcode") }
     }
     static var findPhoneOpcode: Int {
-        get { UserDefaults.standard.object(forKey: "push.findPhoneOpcode") as? Int ?? 114 }
+        get { UserDefaults.standard.object(forKey: "push.findPhoneOpcode") as? Int ?? 34 }
         set { UserDefaults.standard.set(newValue, forKey: "push.findPhoneOpcode") }
+    }
+
+    /// 相机遥控总开关（对齐原厂"智能触控"；关 = 不武装、不分发）
+    static var cameraRemoteEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: "push.cameraRemoteEnabled") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "push.cameraRemoteEnabled") }
+    }
+    /// 找手机提醒开关
+    static var findPhoneEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: "push.findPhoneEnabled") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "push.findPhoneEnabled") }
     }
 
     private var attached = false
@@ -66,8 +78,11 @@ final class DevicePushMonitor: ObservableObject {
         // 设备主动推送（非应答帧）→ 功能分发
         guard !isResponse else { return }
         if opcode == Self.cameraOpcode {
+            // CameraNotifyRsp payload[0]：1=进入相机UI 2=拍照 3=结束；只有 2 触发快门
+            guard Self.cameraRemoteEnabled, bytes.count >= 2, bytes[1] == 2 else { return }
             onCameraTrigger?()
         } else if opcode == Self.findPhoneOpcode {
+            guard Self.findPhoneEnabled else { return }
             findPhoneAlertActive = true
             FindPhoneSound.shared.play()
         }

@@ -14,6 +14,8 @@ struct DeviceView: View {
     @AppStorage(LocalStore.Key.spo2Enabled.rawValue) private var spo2Enabled = true
     @AppStorage(LocalStore.Key.pressureEnabled.rawValue) private var pressureEnabled = true
     @AppStorage(LocalStore.Key.temperatureEnabled.rawValue) private var temperatureEnabled = true
+    @AppStorage(LocalStore.Key.cameraRemoteEnabled.rawValue) private var cameraRemoteEnabled = true
+    @AppStorage(LocalStore.Key.findPhoneEnabled.rawValue) private var findPhoneEnabled = true
     @AppStorage(LocalStore.Key.notifyEnabled.rawValue) private var notifyEnabled = false
 
     // Intervals.icu
@@ -129,12 +131,15 @@ struct DeviceView: View {
                 }
 
                 Section("手机控制") {
+                    Toggle("相机遥控（智能触控）", isOn: $cameraRemoteEnabled)
+                    Toggle("找手机提醒", isOn: $findPhoneEnabled)
                     NavigationLink {
                         CameraView()
                     } label: {
                         Label("相机遥控", systemImage: "camera.viewfinder")
                     }
-                    Text("进入相机页后按戒指按键即可拍照；触发键码在调试日志里确认。")
+                    .disabled(!cameraRemoteEnabled)
+                    Text("相机遥控：进入相机页自动武装戒指手势，长按拍照、退出自动解除。找手机：手机模式下按戒指按键，手机响铃并弹窗。开关对齐原厂「智能触控」。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
 
