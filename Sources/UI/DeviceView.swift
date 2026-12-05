@@ -149,9 +149,9 @@ struct DeviceView: View {
 
                     if nightPatrolEnabled {
                         DatePicker("就寝", selection: $nightStart, displayedComponents: .hourAndMinute)
-                            .onChange(of: nightStart) { saveNightWindow() }
+                            .onChange(of: nightStart) { _ in saveNightWindow() }
                         DatePicker("起床", selection: $nightEnd, displayedComponents: .hourAndMinute)
-                            .onChange(of: nightEnd) { saveNightWindow() }
+                            .onChange(of: nightEnd) { _ in saveNightWindow() }
                         Picker("测量间隔", selection: $nightPatrolInterval) {
                             ForEach([15, 30, 60], id: \.self) { m in
                                 Text("每 \(m) 分钟").tag(m)
@@ -269,7 +269,7 @@ struct DeviceView: View {
     }
 
     private func saveNightWindow() {
-        let s = LocalStore()
+        var s = LocalStore()
         s.nightStartMinutes = Self.minutes(from: nightStart)
         s.nightEndMinutes = Self.minutes(from: nightEnd)
     }

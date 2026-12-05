@@ -152,7 +152,7 @@ struct HrvMeasureView: View {
                         Text(s.t.formatted(date: .abbreviated, time: .shortened))
                             .font(.caption).foregroundColor(.secondary)
                         Spacer()
-                        Text("\(s.v, specifier: "%.0f") ms")
+                        Text("\(Int(s.v)) ms")
                             .font(.caption.weight(.medium).monospacedDigit())
                         Text("· \(s.frames) 帧")
                             .font(.caption2).foregroundColor(.secondary)

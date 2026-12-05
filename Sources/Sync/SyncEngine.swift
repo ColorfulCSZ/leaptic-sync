@@ -654,7 +654,7 @@ final class SyncEngine: ObservableObject {
         }
         hrvNightMode = false
         hrvLive = Int(median)
-        hrvLastResult = "\(median, specifier: "%.0f") ms（\(bpm)，\(windowStart.formatted(date: .omitted, time: .shortened))）"
+        hrvLastResult = "\(Int(median)) ms（\(bpm)，\(windowStart.formatted(date: .omitted, time: .shortened))）"
 
         Task {
             try? await health.writeNightHRV(
