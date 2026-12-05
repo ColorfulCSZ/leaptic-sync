@@ -131,17 +131,28 @@ enum SleepBigDataParser {
     }
 }
 
-/// 串口帧收集器：喂通知分片，重组整帧；收齐 expectedActions 中的流或超时即完成
+/// 串口帧收集器：喂通知分片，重组整帧；收齐 expectedActions 中的流或超时即完成。
+/// 完成判定二选一：
+/// - completeOnExpected = true（默认，睡眠用）：action 齐即完成（39+62 两股流）
+/// - completeOnExpected = false（legacy 历史）：设备连发多帧（体温 4 天 = 4 帧），
+///   用"首帧后静默 quietSeconds 无新块"判定完成，避免只拿到第一帧
 final class SerialFrameCollector {
     private let expectedActions: Set<Int>
+    private let completeOnExpected: Bool
+    private let quietSeconds: Double?
     private let lock = NSLock()
     private var reasm = LargeDataReassembler()
     private var frames: [Data] = []
     private var continuation: CheckedContinuation<[Data], Never>?
     private var finished = false
+    private var quietTask: Task<Void, Never>?
 
-    init(expectedActions: Set<Int> = [39, 62]) {
+    init(expectedActions: Set<Int> = [39, 62],
+         completeOnExpected: Bool = true,
+         quietSeconds: Double? = nil) {
         self.expectedActions = expectedActions
+        self.completeOnExpected = completeOnExpected
+        self.quietSeconds = quietSeconds
     }
 
     /// 由 BLE 串口通知回调调用
@@ -149,13 +160,20 @@ final class SerialFrameCollector {
         lock.lock()
         frames.append(contentsOf: reasm.feed(chunk))
         let actions = Set(frames.map { Int($0[$0.index($0.startIndex, offsetBy: 1)]) })
-        let complete = actions.isSuperset(of: expectedActions)
+        let complete = completeOnExpected && actions.isSuperset(of: expectedActions)
         let snapshot = frames
         var cont: CheckedContinuation<[Data], Never>?
         if complete, !finished {
             finished = true
             cont = continuation
             continuation = nil
+        }
+        if !finished, !snapshot.isEmpty, let quiet = quietSeconds {
+            quietTask?.cancel()
+            quietTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(quiet * 1_000_000_000))
+                self?.finish()
+            }
         }
         lock.unlock()
         cont?.resume(returning: snapshot)
@@ -188,6 +206,8 @@ final class SerialFrameCollector {
             cont = continuation
             continuation = nil
         }
+        quietTask?.cancel()
+        quietTask = nil
         let snapshot = frames
         lock.unlock()
         cont?.resume(returning: snapshot)

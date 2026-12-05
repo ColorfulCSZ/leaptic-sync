@@ -45,14 +45,17 @@ struct AlarmView: View {
                 .disabled(loading)
 
                 Button {
-                    editing = RingAlarm(index: freeIndex(), enabled: true,
+                    guard let idx = freeIndex() else { return }
+                    editing = RingAlarm(index: idx, enabled: true,
                                         hour: 7, minute: 0, weekMask: 0)
                 } label: {
                     Label("添加闹钟", systemImage: "plus")
                 }
                 .disabled(unsupported)
             } footer: {
-                Text("闹钟存在戒指里，手机不在身边也会按设定时间震动。最多 8 个槽位。")
+                Text(unsupported
+                     ? "2026-12-04 真机探测确认：本戒指固件不支持闹钟命令（读/写均回 0xEE，大数据通道无数据）。页面保留，等固件更新后可直接使用。"
+                     : "闹钟存在戒指里，手机不在身边也会按设定时间震动。最多 8 个槽位。")
                     .font(.footnote)
             }
         }
@@ -137,11 +140,12 @@ struct AlarmView: View {
         }
     }
 
-    private func freeIndex() -> Int {
+    /// 下一个空闲槽位；8 槽全满返回 nil（调用方禁止添加，避免静默覆盖槽 0）
+    private func freeIndex() -> Int? {
         for i in 0..<8 where !alarms.contains(where: { $0.index == i }) {
             return i
         }
-        return 0
+        return nil
     }
 }
 

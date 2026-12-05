@@ -51,6 +51,8 @@ final class BLESession: NSObject, ObservableObject {
     var onNotification: ((Data) -> Void)?
     /// 全量通知帧回调（设备推送监听用，与 onNotification 并行，互不影响）
     var onPushFrame: ((Data) -> Void)?
+    /// 旁观帧回调（夜间巡测 tick 等用，与上面两路并行，互不影响）
+    var onAuxFrame: ((Data) -> Void)?
     /// 大数据串口通知回调（由大数据层接管）
     var onSerialNotification: ((Data) -> Void)?
     /// 蓝牙状态变化回调
@@ -63,6 +65,8 @@ final class BLESession: NSObject, ObservableObject {
     private var serialWriteChar: CBCharacteristic?
     private var serialNotifyChar: CBCharacteristic?
     private var wantConnected = false
+    /// 用户主动断开（暂停自动重连/自动刷新的恢复；start()/scan()/connect() 任一即清除）
+    private(set) var userDisconnected = false
     private var restoreID = "icu.leaptic.ble.restore"
     /// 扫描到的外设缓存（按 UUID 索引，供 connect(to:) 使用）
     private var knownPeripherals: [UUID: CBPeripheral] = [:]
@@ -81,6 +85,7 @@ final class BLESession: NSObject, ObservableObject {
     /// iOS 对已知外设的 connect 请求在设备进入范围时自动完成），无配对记录才扫描。
     func start() {
         wantConnected = true
+        userDisconnected = false
         guard central.state == .poweredOn else { return }
         if let p = peripheral {
             setState(.connecting)
@@ -121,6 +126,7 @@ final class BLESession: NSObject, ObservableObject {
     /// 手动连接列表中的某个设备
     func connect(to id: UUID) {
         guard let entry = knownPeripherals[id] else { return }
+        userDisconnected = false
         central.stopScan()
         // 记住用户选择（CoreBluetooth 标识 + 名称），下次启动免扫描直连
         UserDefaults.standard.set(entry.identifier.uuidString, forKey: Self.preferredIDKey)
@@ -137,6 +143,7 @@ final class BLESession: NSObject, ObservableObject {
 
     func disconnect() {
         wantConnected = false
+        userDisconnected = true
         central.stopScan()
         if let p = peripheral {
             central.cancelPeripheralConnection(p)
@@ -149,8 +156,9 @@ final class BLESession: NSObject, ObservableObject {
         setState(.idle)
     }
 
-    /// 断线恢复：放弃旧外设引用，重新扫描后按名称/记住的设备自动连。
-    /// 比 central.connect(旧外设) 可靠——设备地址轮换或重启后旧引用永远连不上。
+    /// 断线恢复：放弃旧外设引用后走 start() 的直连链。
+    /// 不直接 scan()：iOS 后台禁止无服务 UUID 过滤的扫描，且本戒指广播不带服务 UUID，
+    /// 夜间断线后扫描永远扫不到；start() 先按记住的 identifier / 已连接列表直连（后台可用）。
     func recover() {
         wantConnected = true
         if let p = peripheral, state != .ready {
@@ -161,7 +169,7 @@ final class BLESession: NSObject, ObservableObject {
         notifyChar = nil
         serialWriteChar = nil
         serialNotifyChar = nil
-        scan()
+        start()
     }
 
     /// 写请求帧到 6e400002（特征支持 Write 时用 withResponse，否则降级无响应写）
@@ -210,10 +218,16 @@ extension BLESession: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
-        // 后台恢复：接管上次的外设
+        // 后台恢复：接管上次的外设并重新发现服务。
+        // 进程被系统重启后特征缓存为空，若不重新 discoverServices，
+        // writeChar/notifyChar 永远为 nil，isReady 永不成立（夜间巡测/自动同步全失效）。
         if let ps = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral], let p = ps.first {
             peripheral = p
             p.delegate = self
+            wantConnected = true
+            // 已连接的外设 connect() 会立即回调 didConnect → discoverServices；
+            // 未连接的外设则发起重连，两条路都会走到服务发现
+            central.connect(p, options: nil)
         }
     }
 
@@ -357,6 +371,7 @@ extension BLESession: CBPeripheralDelegate {
         case Self.notifyUUID:
             onNotification?(data)
             onPushFrame?(data)
+            onAuxFrame?(data)
         case Self.serialNotifyUUID:
             onSerialNotification?(data)
         case Self.firmwareRevisionUUID:

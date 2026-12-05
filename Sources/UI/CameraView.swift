@@ -215,10 +215,13 @@ struct CameraView: View {
             camera.stop()
             monitor.onCameraTrigger = nil
         }
-        .onChange(of: camera.lastPhoto) { _ in
-            // 拍完 4 秒后自动收起缩略图
+        .onChange(of: camera.lastPhoto) { photo in
+            // 拍完 4 秒后自动收起缩略图（仅当期间没有新照片）
+            guard photo != nil else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-                withAnimation { }
+                if camera.lastPhoto === photo {
+                    withAnimation { camera.lastPhoto = nil }
+                }
             }
         }
     }

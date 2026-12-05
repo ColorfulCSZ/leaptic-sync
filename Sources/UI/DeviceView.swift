@@ -9,7 +9,7 @@ struct DeviceView: View {
 
     // 戒指监测设置
     @AppStorage(LocalStore.Key.hrMonitorEnabled.rawValue) private var hrMonitorEnabled = true
-    @AppStorage(LocalStore.Key.hrIntervalMinutes.rawValue) private var hrIntervalMinutes = 5
+    @AppStorage(LocalStore.Key.hrIntervalMinutes.rawValue) private var hrIntervalMinutes = 1
     @AppStorage(LocalStore.Key.hrvEnabled.rawValue) private var hrvEnabled = true
     @AppStorage(LocalStore.Key.spo2Enabled.rawValue) private var spo2Enabled = true
     @AppStorage(LocalStore.Key.pressureEnabled.rawValue) private var pressureEnabled = true
@@ -23,6 +23,13 @@ struct DeviceView: View {
     @AppStorage(LocalStore.Key.athleteId.rawValue) private var athleteId = "0"
     @AppStorage(LocalStore.Key.backfillDays.rawValue) private var backfillDays = 7
     @AppStorage(LocalStore.Key.autoSyncMinutes.rawValue) private var autoSyncMinutes = 10
+
+    // 夜间 HRV 巡测
+    @AppStorage(LocalStore.Key.nightPatrolEnabled.rawValue) private var nightPatrolEnabled = false
+    @AppStorage(LocalStore.Key.nightPatrolInterval.rawValue) private var nightPatrolInterval = 30
+    @AppStorage(LocalStore.Key.nightPatrolPrecise.rawValue) private var nightPatrolPrecise = false
+    @State private var nightStart = Date()
+    @State private var nightEnd = Date()
 
     @State private var testing = false
     @State private var testResult: String?
@@ -125,9 +132,41 @@ struct DeviceView: View {
                         Text(msg).font(.footnote).foregroundColor(.secondary)
                     }
 
-                    Text("间隔越短精度越高、越耗电（默认 5 分钟）；关心睡眠期间心率细节可选 1 分钟；每次同步也会自动应用。")
+                    Text("间隔越短精度越高、越耗电（默认 1 分钟，睡眠期细节最全）；每次同步也会自动应用到戒指。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
+                }
+
+                Section("睡眠 HRV 巡测") {
+                    NavigationLink {
+                        HrvMeasureView()
+                    } label: {
+                        Label("HRV 测量", systemImage: "waveform.ecg")
+                    }
+
+                    Toggle("夜间自动测量", isOn: $nightPatrolEnabled)
+                        .onChange(of: nightPatrolEnabled) { _ in engine.scheduleNightPatrol() }
+
+                    if nightPatrolEnabled {
+                        DatePicker("就寝", selection: $nightStart, displayedComponents: .hourAndMinute)
+                            .onChange(of: nightStart) { saveNightWindow() }
+                        DatePicker("起床", selection: $nightEnd, displayedComponents: .hourAndMinute)
+                            .onChange(of: nightEnd) { saveNightWindow() }
+                        Picker("测量间隔", selection: $nightPatrolInterval) {
+                            ForEach([15, 30, 60], id: \.self) { m in
+                                Text("每 \(m) 分钟").tag(m)
+                            }
+                        }
+                        Toggle("高精度模式（延长等待）", isOn: $nightPatrolPrecise)
+                        if nightPatrolPrecise {
+                            Text("戒指实测约 54 秒算出最终值并停止推流。高精度模式把会话上限从 80 秒放宽到 150 秒，容忍罕见的迟到值；配合 30–60 分钟间隔使用。")
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                        }
+                        Text("睡眠时间窗内自动跑 HRV 测量会话，结果写入 Apple 健康。戒指自身每小时 1 点的 HRV 太稀，巡测把睡眠期分辨率提到半小时级；手机偶尔唤醒 App 即可，漏测由戒指自身数据兜底。")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
                 }
 
                 Section("手机控制") {
@@ -217,7 +256,33 @@ struct DeviceView: View {
             .onChange(of: autoSyncMinutes) { _ in
                 engine.scheduleAutoRefresh()
             }
+            .onAppear { loadNightWindow() }
         }
+    }
+
+    // MARK: 夜间巡测时间窗（分钟 ↔ Date 转换）
+
+    private func loadNightWindow() {
+        let s = LocalStore()
+        nightStart = Self.date(fromMinutes: s.nightStartMinutes)
+        nightEnd = Self.date(fromMinutes: s.nightEndMinutes)
+    }
+
+    private func saveNightWindow() {
+        let s = LocalStore()
+        s.nightStartMinutes = Self.minutes(from: nightStart)
+        s.nightEndMinutes = Self.minutes(from: nightEnd)
+    }
+
+    private static func date(fromMinutes m: Int) -> Date {
+        Calendar.current.date(
+            bySettingHour: m / 60, minute: m % 60, second: 0, of: Calendar.current.startOfDay(for: Date())
+        ) ?? Date()
+    }
+
+    private static func minutes(from d: Date) -> Int {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: d)
+        return (c.hour ?? 0) * 60 + (c.minute ?? 0)
     }
 
     private func test() async {

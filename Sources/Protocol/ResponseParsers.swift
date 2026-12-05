@@ -256,6 +256,9 @@ struct DistributionParser: ResponseParser {
         guard !finished else { return true }
         let b = Array(packet)
         guard b.count >= 4 else {
+            // 短帧（异常响应）：与超时同策略按"每天都有数据"兜底。
+            // 按 bitmap=0 处理会把非 0 日全部跳过补拉，静默丢数据
+            bitmap = .max
             finished = true
             return true
         }
@@ -285,7 +288,7 @@ struct BatteryParser: ResponseParser {
             finished = true
             return true
         }
-        level = Int(Int8(bitPattern: b[0]))
+        level = min(max(Int(b[0]), 0), 100)
         charging = b.count > 1 && b[1] == 1
         finished = true
         return true

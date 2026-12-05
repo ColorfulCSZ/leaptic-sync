@@ -38,6 +38,9 @@ final class SyncEngine: ObservableObject {
     private var commandBusy = false
     /// 自选分钟级自动刷新定时器（0 = 关闭）
     private var autoRefreshTimer: Timer?
+    /// 夜间 HRV 巡测
+    private var patrolTimer: Timer?
+    private var lastNightSessionAt: Date?
 
     /// 启动：接线回调、请求健康授权、启动 BLE；启动后自动同步一次（节流 10 分钟）
     func start() {
@@ -46,10 +49,22 @@ final class SyncEngine: ObservableObject {
         Self.active = self
         DevicePushMonitor.shared.attach(ble)
         records = recordStore.load()
+        // 旁观帧驱动夜间巡测：戒指每分钟一帧状态心跳（0C 63 01），
+        // 每帧都检查一次巡测调度（后台靠它唤醒，Timer 只作前台兜底）
+        ble.onAuxFrame = { [weak self] _ in
+            Task { @MainActor in self?.auxTick() }
+        }
+        nightSamples = store.nightHRVSamples
+        lastNightSessionAt = nightSamples.last?.t
         ble.onStateChange = { [weak self] s in
             Task { @MainActor in
                 guard let self else { return }
                 self.bleState = s
+                // 测量中断线清理：避免 measuring 残留阻塞后续同步/夜间巡测
+                if s != .ready {
+                    self.measuring = false
+                    self.realTimeHR = nil
+                }
                 // 连接就绪后自动同步一次（同样节流，避免反复触发）
                 if s == .ready { self.autoSync() }
             }
@@ -57,6 +72,7 @@ final class SyncEngine: ObservableObject {
         ble.start()
         lastSync = store.lastSyncDate
         scheduleAutoRefresh()
+        scheduleNightPatrol()
         Task {
             // 健康授权失败不阻塞同步（写入时会再次报错）
             try? await health.requestAuthorization()
@@ -99,8 +115,9 @@ final class SyncEngine: ObservableObject {
                 guard let self, !self.isSyncing, !self.commandBusy else { return }
                 if self.ble.isReady {
                     await self.syncNow(quick: true)
-                } else {
-                    // 断线了：触发重连（连上后 onStateChange→ready 会自动同步）
+                } else if !self.ble.userDisconnected {
+                    // 断线了：触发重连（连上后 onStateChange→ready 会自动同步）；
+                    // 用户主动断开时不自动回连，尊重断开操作
                     self.ble.recover()
                 }
             }
@@ -254,21 +271,25 @@ final class SyncEngine: ObservableObject {
             // 8. 本地落盘 + 发布
             records = recordStore.upsert(summaries)
 
-            // 9. 输出：Apple 健康 + Intervals.icu
+            // 9. 输出：Apple 健康 + Intervals.icu（失败聚合提示，不再静默吞掉）
             phase = .syncing("写入 Apple 健康…")
+            var hkFailed = 0
             for s in summaries {
-                try? await health.write(summary: s)
+                do { try await health.write(summary: s) } catch { hkFailed += 1 }
             }
 
+            var ivFailed = 0
             let key = store.apiKey
             if !key.isEmpty {
                 phase = .syncing("上传 Intervals.icu…")
                 let client = IntervalsClient(apiKey: key, athleteId: store.athleteId)
                 // 上传合并后的记录（快拉的空睡眠字段已由 RecordStore.merge 保留旧值，
-                // 避免把 sleepSecs 覆盖成 0）；PUT 走后台会话，App 挂起后系统也会发完
+                // 避免把 sleepSecs 覆盖成 0）；PUT 走后台会话，App 挂起后系统也会发完。
+                // HRV 优先用夜间巡测当日会话中位数（更准），无巡测样本回落固件历史均值
                 for s in summaries {
                     let merged = records.first { $0.wellnessDate == s.wellnessDate } ?? s
-                    try? await client.upload(summary: merged)
+                    let nightHRV = Self.nightHRVOverride(forWellnessDate: merged.wellnessDate, samples: nightSamples)
+                    do { try await client.upload(summary: merged, nightHRV: nightHRV) } catch { ivFailed += 1 }
                 }
             }
 
@@ -279,6 +300,9 @@ final class SyncEngine: ObservableObject {
             lastSync = Date()
             firmware = ble.firmware
             phase = .done
+            if hkFailed > 0 || ivFailed > 0 {
+                actionMessage = "同步完成，但有 \(hkFailed) 次 Apple 健康写入、\(ivFailed) 次 Intervals 上传失败；下次同步会自动重试。"
+            }
         } catch {
             phase = .failed(Self.describe(error))
         }
@@ -445,7 +469,7 @@ final class SyncEngine: ObservableObject {
     private var measuring = false
 
     func startRealTimeHR() {
-        guard ble.isReady, !commandBusy else { return }
+        guard ble.isReady, !commandBusy, !hrvMeasuring, !measuring else { return }
         measuring = true
         realTimeHR = nil
         ble.onNotification = { [weak self] data in
@@ -467,6 +491,232 @@ final class SyncEngine: ObservableObject {
         if ble.isReady {
             ble.send(FrameCodec.encodeRequest(opcode: .realTimeHeartRate, payload: [0]))
         }
+    }
+
+    // MARK: - HRV 测量会话（opcode 105/106，type 10；规格 §5.8 ★ 真机验证 2026-12-05）
+    // START [10,0] → 戒指以 ~0.5s/帧推流（[10][状态][HRV lo][HRV hi][?][RR lo][RR hi]，
+    // RR = 逐搏间期 ms，60000/RR 即实时心率），~54s 算出最终 HRV（通常仅 1 帧）后停止推流；
+    // 未佩戴时 START 被拒（status=1）。会话结束条件：报值后静默 5s / 流静默 10s / 到上限。
+    // 与实时心率同为持续流：独占 onNotification、commandBusy 与同步互斥。
+
+    struct HRVStreamPoint: Identifiable {
+        let id = UUID()
+        let t: Date
+        let v: Int
+    }
+
+    /// 会话时长上限（与官方 F7 定时 80_000ms 一致；实测戒指 ~54s 算完即停止推流。
+    /// 高精度模式 150 秒 = 容忍迟到的值，非延长测量本身）
+    static let hrvSessionDuration: TimeInterval = 80
+    static let hrvPreciseDuration: TimeInterval = 150
+
+    @Published var hrvLive: Int?
+    /// 测量期实时心率（由 RR 间期换算，真机验证 [5..6] = RR ms）
+    @Published var hrvLiveBPM: Int?
+    @Published var hrvMeasuring = false
+    /// 当前会话是否夜间巡测发起（UI 退出时不得打断夜间会话）
+    @Published private(set) var hrvSessionIsNight = false
+    /// 当前会话流式样本（UI 曲线：HRV 值 + RR-BPM）
+    @Published var hrvStream: [HRVStreamPoint] = []
+    /// 当前会话结束时刻（倒计时用）
+    @Published var hrvSessionEndsAt: Date?
+    /// 最近一次会话结果说明
+    @Published var hrvLastResult: String?
+    /// 夜间巡测样本（最近 7 天）
+    @Published var nightSamples: [LocalStore.NightHRVPoint] = []
+
+    private var hrvSessionStart: Date?
+    private var hrvStopTask: Task<Void, Never>?
+    private var hrvNightMode = false
+    /// 会话上限（高精度模式放宽，等待迟到的值；戒指自身 ~54s 即算完并停止推流）
+    private var hrvActiveDuration: TimeInterval = hrvSessionDuration
+    /// 会话真实结束条件：报出值后静默 5 秒 / 或流静默 10 秒 / 或到上限
+    private var hrvLastFrameAt: Date?
+    private var hrvSilenceWatch: Task<Void, Never>?
+
+    /// 发起一次 HRV 测量会话（手动页 onAppear / 夜间巡测）。
+    /// 真机行为（2026-12-05 验证）：START 后 ~0.5s/帧持续推流（[5..6] = RR 间期实时更新），
+    /// ~54s 算出最终 HRV（[2..3]，通常只报 1 次）后自行停止推流；80s 只是上限。
+    /// 会话结束条件：报值后静默 5s / 流静默 10s / 到上限。
+    func startHRVMeasure(nightMode: Bool = false) {
+        guard ble.isReady, !commandBusy, !hrvMeasuring, !measuring else { return }
+        hrvMeasuring = true
+        hrvNightMode = nightMode
+        hrvSessionIsNight = nightMode
+        hrvActiveDuration = (nightMode && LocalStore().nightPatrolPrecise) ? Self.hrvPreciseDuration : Self.hrvSessionDuration
+        hrvLive = nil
+        hrvLiveBPM = nil
+        hrvStream = []
+        hrvSessionStart = Date()
+        hrvLastFrameAt = nil
+        hrvSessionEndsAt = Date().addingTimeInterval(hrvActiveDuration)
+        commandBusy = true
+        ble.onNotification = { [weak self] data in
+            guard let self, data.count == 16 else { return }
+            let opcode = data[0] & 0x7F
+            // 流帧 = opcode 105 明文（真机验证）；兼容 106/30 以防固件差异
+            guard opcode == 105 || opcode == 106 || opcode == 30 else { return }
+            let payload = [UInt8](data[1...14])
+            guard let f = FrameCodec.parseHRVMeasureFrame(payload), f.status == 0 else { return }
+            let t = Date()
+            let value = f.value
+            let rr = f.rrMillis
+            Task { @MainActor in
+                self.hrvLastFrameAt = t
+                if rr > 300, rr < 1500 {
+                    self.hrvLiveBPM = Int((60000.0 / Double(rr)).rounded())
+                }
+                if value > 0 {
+                    self.hrvStream.append(HRVStreamPoint(t: t, v: value))
+                    self.hrvLive = value
+                }
+            }
+        }
+        ble.send(FrameCodec.encodeRequest(opcode: .startHeartRate, payload: FrameCodec.startHRVMeasurePayload()))
+        hrvStopTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(hrvActiveDuration * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            await MainActor.run { self?.finishHRVSession(sendStop: true) }
+        }
+        // 静默看门狗：报值后 5s 或流静默 10s → 提前收尾（不等上限）
+        hrvSilenceWatch?.cancel()
+        hrvSilenceWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, self.hrvMeasuring else { return }
+                guard let last = self.hrvLastFrameAt else { continue }
+                let silent = Date().timeIntervalSince(last)
+                let gotValue = !self.hrvStream.isEmpty
+                if silent >= (gotValue ? 5 : 10) {
+                    self.finishHRVSession(sendStop: true)
+                    return
+                }
+            }
+        }
+    }
+
+    /// 提前结束会话（手动页离开 / 会话到时）
+    func stopHRVMeasure() {
+        guard hrvMeasuring else { return }
+        finishHRVSession(sendStop: true)
+    }
+
+    private func finishHRVSession(sendStop: Bool) {
+        guard hrvMeasuring else { return }
+        hrvMeasuring = false
+        hrvSessionIsNight = false
+        hrvStopTask?.cancel()
+        hrvStopTask = nil
+        hrvSilenceWatch?.cancel()
+        hrvSilenceWatch = nil
+        hrvSessionEndsAt = nil
+
+        if sendStop, ble.isReady {
+            let last = hrvLive ?? 0
+            ble.send(FrameCodec.encodeRequest(
+                opcode: .stopHeartRate,
+                payload: FrameCodec.stopHRVMeasurePayload(lastValue: last)
+            ))
+        }
+        ble.onNotification = nil
+        commandBusy = false
+
+        // 真机行为：戒指在会话尾声报 1 次（偶尔多次）最终 HRV 值——有值即有效，
+        // 多次取中位数；无值 = 测量失败（未佩戴/松脱时 START 即被拒）
+        let frames = hrvStream
+        hrvStream = []
+        guard let start = hrvSessionStart, !frames.isEmpty else {
+            hrvLastResult = "未收到有效测量数据（确认戒指已戴上、贴合后重试）"
+            hrvSessionStart = nil
+            hrvLiveBPM = nil
+            return
+        }
+        hrvSessionStart = nil
+        let sorted = frames.map(\.v).sorted()
+        let median = Double(sorted[sorted.count / 2])
+        let windowStart = frames.first!.t
+        let windowEnd = max(frames.last!.t, windowStart.addingTimeInterval(1))
+        let bpm = hrvLiveBPM.map { "\($0) BPM" } ?? "HR 未知"
+
+        guard median >= 10, median <= 200 else {
+            hrvLastResult = "测量值异常（\(Int(median)) ms），已丢弃"
+            hrvLiveBPM = nil
+            return
+        }
+
+        let point = LocalStore.NightHRVPoint(t: windowStart, v: median, frames: frames.count)
+        if hrvNightMode || store.isNightWindow() {
+            nightSamples.append(point)
+            store.nightHRVSamples = nightSamples
+            // 写盘时做了 7 天裁剪，回读保持内存与持久化一致
+            nightSamples = store.nightHRVSamples
+            lastNightSessionAt = point.t
+        }
+        hrvNightMode = false
+        hrvLive = Int(median)
+        hrvLastResult = "\(median, specifier: "%.0f") ms（\(bpm)，\(windowStart.formatted(date: .omitted, time: .shortened))）"
+
+        Task {
+            try? await health.writeNightHRV(
+                start: windowStart, end: windowEnd, valueMillis: median, frames: frames.count)
+        }
+    }
+
+    // MARK: - 夜间 HRV 巡测（睡眠窗内定时测量，弥补固件小时级 HRV 采样）
+
+    /// 巡测设置变化后调用（设置页 onChange）
+    func scheduleNightPatrol() {
+        patrolTimer?.invalidate()
+        patrolTimer = nil
+        guard LocalStore().nightPatrolEnabled else { return }
+        // 前台兜底 tick（后台主要靠每分钟帧驱动）
+        patrolTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.patrolTick() }
+        }
+        patrolTimer?.tolerance = 10
+    }
+
+    /// 每条通知帧到达：先做 HRV 会话墙钟到期检查，再走巡测调度。
+    /// App 被挂起时 Task.sleep 时钟冻结，stop 命令会被推迟到唤醒后；
+    /// 戒指仍在推帧（onAuxFrame 会触发），首帧到达即按墙钟立即收尾。
+    private func auxTick() {
+        if hrvMeasuring, let ends = hrvSessionEndsAt, Date() >= ends {
+            finishHRVSession(sendStop: true)
+            return
+        }
+        patrolTick()
+    }
+
+    /// 每分钟帧 / Timer 到点：检查是否该起一次夜间会话（幂等）
+    private func patrolTick() {
+        let cfg = LocalStore()
+        guard cfg.nightPatrolEnabled, cfg.isNightWindow() else { return }
+        guard ble.isReady else { return }
+        guard !isSyncing, !commandBusy, !hrvMeasuring, !measuring else { return }
+        if let last = lastNightSessionAt,
+           Date().timeIntervalSince(last) < TimeInterval(cfg.nightPatrolInterval * 60 - 30) {
+            return
+        }
+        startHRVMeasure(nightMode: true)
+    }
+
+    // MARK: - 夜间巡测样本归属（Intervals wellness 上传用）
+
+    /// 巡测样本 → wellness 日期（醒来日约定，与睡眠块归约一致）：
+    /// 12 点前的样本算当天（后半夜），12 点后算次日（前夜入睡段）
+    static func wellnessDate(of point: LocalStore.NightHRVPoint) -> String {
+        let cal = Calendar.current
+        let hour = cal.component(.hour, from: point.t)
+        let base = cal.startOfDay(for: point.t)
+        let day = hour >= 12 ? cal.date(byAdding: .day, value: 1, to: base) ?? base : base
+        return DaySummary.dateFormatter.string(from: day)
+    }
+
+    /// 当日夜间巡测有效会话的中位数（毫秒）；无样本返回 nil
+    static func nightHRVOverride(forWellnessDate date: String, samples: [LocalStore.NightHRVPoint]) -> Double? {
+        let vals = samples.filter { wellnessDate(of: $0) == date }.map(\.v).sorted()
+        guard !vals.isEmpty else { return nil }
+        return vals[vals.count / 2]
     }
 
     // MARK: - 步数 / 压力
@@ -582,13 +832,19 @@ final class SyncEngine: ObservableObject {
     }
 
     /// 串口一次性请求（单股流）：发帧后收齐该 action 的整帧或超时。
-    /// 真机实测设备忽略请求参数，回全部存量数据（§5.7）
+    /// 真机实测设备忽略请求参数，回全部存量数据（§5.7）；
+    /// 且体温/血氧均为一天一帧连发（实测体温 4 天 = 4 帧连发），
+    /// 用静默收尾模式等齐所有兄弟帧，只拿首帧会丢掉其余天
     private func legacyRequest(action: UInt8, timeout: TimeInterval = 15) async -> [Data]? {
         for _ in 0..<15 where !ble.isSerialReady {
             try? await Task.sleep(nanoseconds: 200_000_000)
         }
         guard ble.isReady, ble.isSerialReady else { return nil }
-        let collector = SerialFrameCollector(expectedActions: [Int(action)])
+        let collector = SerialFrameCollector(
+            expectedActions: [Int(action)],
+            completeOnExpected: false,
+            quietSeconds: 2.5
+        )
         ble.onSerialNotification = { data in collector.feed(data) }
         defer { ble.onSerialNotification = nil }
         ble.sendSerial(LargeDataCodec.encodeFrame(action: action, payload: Data([0x03])))

@@ -99,6 +99,12 @@ struct HealthView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
+                } else if engine.hrvMeasuring {
+                    // HRV 测量会话独占命令通道，此时同步无法执行
+                    Label("HRV 测量中…", systemImage: "waveform.ecg")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
                 } else {
                     Label("同步", systemImage: "arrow.triangle.2.circlepath")
                         .font(.subheadline.weight(.semibold))
@@ -107,7 +113,7 @@ struct HealthView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(engine.isSyncing)
+            .disabled(engine.isSyncing || engine.hrvMeasuring)
 
             switch engine.phase {
             case .syncing(let msg):

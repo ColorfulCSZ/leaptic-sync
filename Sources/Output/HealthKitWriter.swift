@@ -18,6 +18,9 @@ final class HealthKitWriter {
     private var spo2Type: HKQuantityType { HKQuantityType(.oxygenSaturation) }
     private var temperatureType: HKQuantityType { HKQuantityType(.bodyTemperature) }
 
+    /// 夜间巡测样本标记：每日同步幂等删除时跳过带此标记的 HRV 样本（避免被历史数据覆盖删除）
+    static let nightPatrolMarker = "LeapticNightPatrol"
+
     /// 请求写入授权
     func requestAuthorization() async throws {
         guard HKHealthStore.isHealthDataAvailable() else {
@@ -37,17 +40,23 @@ final class HealthKitWriter {
         }
     }
 
-    /// 写入单日数据（心率 + HRV + 睡眠 + 步数）
+    /// 写入单日数据（心率 + HRV + 睡眠 + 步数）。
+    /// 按类型分组删除/写入：只清"本次带来新数据"的类型——
+    /// 快拉同步不含睡眠/血氧/体温，若无条件清空当日会把这些已写入数据删掉且不补回。
     func write(summary: DaySummary) async throws {
         let dayStart = summary.dayStart
-        var samples: [HKSample] = []
+        var groups: [(type: HKSampleType, samples: [HKSample])] = []
+        var byType: [HKSampleType: [HKSample]] = [:]
+        func add(_ type: HKSampleType, _ s: HKSample) {
+            byType[type, default: []].append(s)
+        }
 
         // 心率：5 分钟栅格 → 点样本
         if let hr = summary.heartRate {
             for (i, bpm) in hr.slots.enumerated() where bpm > 0 {
                 let t = dayStart.addingTimeInterval(TimeInterval(i * hr.intervalMinutes * 60))
                 let q = HKQuantity(unit: HKUnit.count().unitDivided(by: .minute()), doubleValue: Double(bpm))
-                samples.append(HKQuantitySample(type: heartRateType, quantity: q, start: t, end: t))
+                add(heartRateType, HKQuantitySample(type: heartRateType, quantity: q, start: t, end: t))
             }
         }
 
@@ -56,7 +65,7 @@ final class HealthKitWriter {
             for (i, v) in hrv.slots.enumerated() where v > 0 {
                 let t = dayStart.addingTimeInterval(TimeInterval(i * 5 * 60))
                 let q = HKQuantity(unit: .secondUnit(with: .milli), doubleValue: Double(v))
-                samples.append(HKQuantitySample(type: hrvType, quantity: q, start: t, end: t))
+                add(hrvType, HKQuantitySample(type: hrvType, quantity: q, start: t, end: t))
             }
         }
 
@@ -64,14 +73,14 @@ final class HealthKitWriter {
         for tv in summary.spo2 where tv.value > 0 {
             let t = dayStart.addingTimeInterval(TimeInterval(tv.minute * 60))
             let q = HKQuantity(unit: .percent(), doubleValue: tv.value / 100)
-            samples.append(HKQuantitySample(type: spo2Type, quantity: q, start: t, end: t))
+            add(spo2Type, HKQuantitySample(type: spo2Type, quantity: q, start: t, end: t))
         }
 
         // 体温：℃
         for tv in summary.temperature where tv.value > 0 {
             let t = dayStart.addingTimeInterval(TimeInterval(tv.minute * 60))
             let q = HKQuantity(unit: .degreeCelsius(), doubleValue: tv.value)
-            samples.append(HKQuantitySample(type: temperatureType, quantity: q, start: t, end: t))
+            add(temperatureType, HKQuantitySample(type: temperatureType, quantity: q, start: t, end: t))
         }
 
         // 睡眠分期块
@@ -84,7 +93,7 @@ final class HealthKitWriter {
             case .awake: value = .awake
             case .unspecified: value = .asleepUnspecified
             }
-            samples.append(HKCategorySample(type: sleepType, value: value.rawValue, start: b.start, end: b.end))
+            add(sleepType, HKCategorySample(type: sleepType, value: value.rawValue, start: b.start, end: b.end))
         }
 
         // 步数：15 分钟段 → 区间样本
@@ -93,57 +102,68 @@ final class HealthKitWriter {
                 let t0 = dayStart.addingTimeInterval(TimeInterval(i * 15 * 60))
                 let t1 = t0.addingTimeInterval(15 * 60)
                 let q = HKQuantity(unit: .count(), doubleValue: Double(steps))
-                samples.append(HKQuantitySample(type: stepType, quantity: q, start: t0, end: t1))
+                add(stepType, HKQuantitySample(type: stepType, quantity: q, start: t0, end: t1))
             }
         }
 
-        guard !samples.isEmpty else { return }
+        guard !byType.isEmpty else { return }
+        groups = byType.map { ($0.key, $0.value) }
 
-        // 幂等：先清掉本 App 已写入的同类样本
-        try await deleteExisting(dayStart: dayStart)
-        try await save(samples)
+        let dayEnd = dayStart.addingTimeInterval(86400)
+        for g in groups {
+            // 睡眠块跨午夜（前一日 17:45 起入睡），删除窗口相应放宽
+            if g.type == sleepType {
+                try await deleteExisting(
+                    type: g.type,
+                    from: dayStart.addingTimeInterval(-6.25 * 3600),
+                    to: dayStart.addingTimeInterval(18 * 3600)
+                )
+            } else {
+                try await deleteExisting(type: g.type, from: dayStart, to: dayEnd)
+            }
+        }
+        try await save(groups.flatMap(\.samples))
+    }
+
+    /// 写入夜间巡测的 HRV 样本（一次 80 秒测量会话 → 1 个带时间窗的 SDNN 样本）。
+    /// 带 nightPatrolMarker metadata：每日同步的幂等删除不会碰它。
+    func writeNightHRV(start: Date, end: Date, valueMillis: Double, frames: Int) async throws {
+        let q = HKQuantity(unit: .secondUnit(with: .milli), doubleValue: valueMillis)
+        let sample = HKQuantitySample(
+            type: hrvType, quantity: q, start: start, end: end,
+            metadata: [Self.nightPatrolMarker: frames]
+        )
+        try await save([sample])
     }
 
     // MARK: 私有
 
-    /// 按类型删除旧样本。睡眠块跨午夜（前一日 17:45 起入睡），删除窗口相应放宽，避免重复同步产生重复记录。
-    private func deleteExisting(dayStart: Date) async throws {
-        let dayEnd = dayStart.addingTimeInterval(86400)
-        let sleepFrom = dayStart.addingTimeInterval(-6.25 * 3600)   // 前一日 17:45
-        let sleepTo = dayStart.addingTimeInterval(18 * 3600)        // 当日 18:00
-        let windows: [(HKSampleType, Date, Date)] = [
-            (heartRateType, dayStart, dayEnd),
-            (hrvType, dayStart, dayEnd),
-            (stepType, dayStart, dayEnd),
-            (spo2Type, dayStart, dayEnd),
-            (temperatureType, dayStart, dayEnd),
-            (sleepType, sleepFrom, sleepTo),
-        ]
-        for (type, from, to) in windows {
-            let samples: [HKSample] = try await withCheckedThrowingContinuation { cont in
-                let predicate = HKQuery.predicateForSamples(withStart: from, end: to, options: .strictStartDate)
-                let sourcePredicate = HKQuery.predicateForObjects(from: HKSource.default())
-                let compound = NSCompoundPredicate(andPredicateWithSubpredicates: [predicate, sourcePredicate])
-                let query = HKSampleQuery(sampleType: type, predicate: compound, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, results, error in
-                    if let error = error {
-                        cont.resume(throwing: error)
-                    } else {
-                        cont.resume(returning: results ?? [])
-                    }
+    /// 删除窗口内本 App 写入的旧样本（不含起点时刻的旧 bug 已修：起点纳入窗口）。
+    /// 夜间巡测样本带标记，不随每日历史重写被删除。
+    private func deleteExisting(type: HKSampleType, from: Date, to: Date) async throws {
+        let samples: [HKSample] = try await withCheckedThrowingContinuation { cont in
+            let predicate = HKQuery.predicateForSamples(withStart: from, end: to, options: [])
+            let sourcePredicate = HKQuery.predicateForObjects(from: HKSource.default())
+            let compound = NSCompoundPredicate(andPredicateWithSubpredicates: [predicate, sourcePredicate])
+            let query = HKSampleQuery(sampleType: type, predicate: compound, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, results, error in
+                if let error = error {
+                    cont.resume(throwing: error)
+                } else {
+                    cont.resume(returning: results ?? [])
                 }
-                store.execute(query)
             }
-            if !samples.isEmpty {
-                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                    store.delete(samples) { success, error in
-                        if let error = error {
-                            cont.resume(throwing: error)
-                        } else if success {
-                            cont.resume()
-                        } else {
-                            cont.resume(throwing: HealthKitError(errorDescription: "删除旧样本失败"))
-                        }
-                    }
+            store.execute(query)
+        }
+        let deletable = samples.filter { $0.metadata?[Self.nightPatrolMarker] == nil }
+        guard !deletable.isEmpty else { return }
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            store.delete(deletable) { success, error in
+                if let error = error {
+                    cont.resume(throwing: error)
+                } else if success {
+                    cont.resume()
+                } else {
+                    cont.resume(throwing: HealthKitError(errorDescription: "删除旧样本失败"))
                 }
             }
         }

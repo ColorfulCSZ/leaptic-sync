@@ -25,9 +25,9 @@ struct MessagePushView: View {
             Section("内容") {
                 TextField("推送到戒指的文本（≤66 字节）", text: $text, axis: .vertical)
                     .lineLimit(2...4)
-                Text("UTF-8 \(Array(text.utf8).count) / 66 字节，戒指端每屏显示 11 字节一包")
+                Text("UTF-8 \(Array(text.utf8).count) / 66 字节，戒指端每屏显示 11 字节一包；超长时无法发送")
                     .font(.caption2)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(Array(text.utf8).count > 66 ? .orange : .secondary)
             }
 
             Section {
@@ -40,7 +40,7 @@ struct MessagePushView: View {
                         Label("推送到戒指", systemImage: "paperplane.fill")
                     }
                 }
-                .disabled(sending || engine.bleState != .ready)
+                .disabled(sending || engine.bleState != .ready || Array(text.utf8).count > 66)
 
                 if let result {
                     Text(result)

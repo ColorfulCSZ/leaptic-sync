@@ -22,6 +22,13 @@ struct LocalStore {
         // 占位开关（下一批接入消息推送/闹钟）
         case notifyEnabled = "device.notifyEnabled"
         case alarmEnabled = "device.alarmEnabled"
+        // 夜间 HRV 巡测（睡眠窗内定时跑 80 秒 type-10 测量会话）
+        case nightPatrolEnabled = "hrv.nightPatrolEnabled"
+        case nightStartMinutes = "hrv.nightStartMinutes"
+        case nightEndMinutes = "hrv.nightEndMinutes"
+        case nightPatrolInterval = "hrv.nightPatrolInterval"
+        case nightPatrolPrecise = "hrv.nightPatrolPrecise"
+        case nightHRVSamples = "hrv.nightSamples"
     }
 
     private let defaults = UserDefaults.standard
@@ -72,11 +79,11 @@ struct LocalStore {
         set { defaults.set(newValue, forKey: Key.hrMonitorEnabled.rawValue) }
     }
 
-    /// 心率采集间隔（分钟，默认 5：精度更高；1/5/10/30/60 可选）
+    /// 心率采集间隔（分钟，默认 1：睡眠期精度最高；1/5/10/30/60 可选）
     var hrIntervalMinutes: Int {
         get {
             let v = defaults.integer(forKey: Key.hrIntervalMinutes.rawValue)
-            return v > 0 ? min(v, 255) : 5
+            return v > 0 ? min(v, 255) : 1
         }
         set { defaults.set(newValue, forKey: Key.hrIntervalMinutes.rawValue) }
     }
@@ -99,6 +106,78 @@ struct LocalStore {
     var temperatureEnabled: Bool {
         get { boolValue(.temperatureEnabled, default: true) }
         set { defaults.set(newValue, forKey: Key.temperatureEnabled.rawValue) }
+    }
+
+    // MARK: 夜间 HRV 巡测
+
+    var nightPatrolEnabled: Bool {
+        get { boolValue(.nightPatrolEnabled, default: false) }
+        set { defaults.set(newValue, forKey: Key.nightPatrolEnabled.rawValue) }
+    }
+
+    /// 就寝时间（当日 0 点起分钟数，默认 23:00）
+    var nightStartMinutes: Int {
+        get {
+            let v = defaults.integer(forKey: Key.nightStartMinutes.rawValue)
+            return (0..<1440).contains(v) ? v : 23 * 60
+        }
+        set { defaults.set(newValue, forKey: Key.nightStartMinutes.rawValue) }
+    }
+
+    /// 起床时间（当日 0 点起分钟数，默认 07:00；可小于就寝 = 跨午夜窗口）
+    var nightEndMinutes: Int {
+        get {
+            let v = defaults.integer(forKey: Key.nightEndMinutes.rawValue)
+            return (0..<1440).contains(v) ? v : 7 * 60
+        }
+        set { defaults.set(newValue, forKey: Key.nightEndMinutes.rawValue) }
+    }
+
+    /// 巡测间隔（分钟）：15/30/60，默认 30
+    var nightPatrolInterval: Int {
+        get {
+            let v = defaults.integer(forKey: Key.nightPatrolInterval.rawValue)
+            return [15, 30, 60].contains(v) ? v : 30
+        }
+        set { defaults.set(newValue, forKey: Key.nightPatrolInterval.rawValue) }
+    }
+
+    /// 高精度模式：夜间会话从 80 秒延长到 5 分钟（HRV 分析标准短时窗，Task Force 1996），
+    /// 稳定段从 30 秒提高到 120 秒。单点质量更高，代价是测量占空比增大。
+    var nightPatrolPrecise: Bool {
+        get { boolValue(.nightPatrolPrecise, default: false) }
+        set { defaults.set(newValue, forKey: Key.nightPatrolPrecise.rawValue) }
+    }
+
+    /// 是否处于巡测时间窗（支持跨午夜，如 23:00–07:00）
+    func isNightWindow(now: Date = Date()) -> Bool {
+        let m = Calendar.current.dateComponents([.hour, .minute], from: now)
+        let cur = (m.hour ?? 0) * 60 + (m.minute ?? 0)
+        let s = nightStartMinutes, e = nightEndMinutes
+        return s <= e ? (cur >= s && cur < e) : (cur >= s || cur < e)
+    }
+
+    // MARK: 夜间巡测样本（JSON 持久化，保留最近 7 天）
+
+    struct NightHRVPoint: Codable {
+        let t: Date
+        let v: Double
+        let frames: Int
+    }
+
+    var nightHRVSamples: [NightHRVPoint] {
+        get {
+            guard let data = defaults.data(forKey: Key.nightHRVSamples.rawValue),
+                  let list = try? JSONDecoder().decode([NightHRVPoint].self, from: data) else { return [] }
+            return list
+        }
+        set {
+            let cutoff = Date().addingTimeInterval(-7 * 86400)
+            let trimmed = newValue.filter { $0.t >= cutoff }
+            if let data = try? JSONEncoder().encode(trimmed) {
+                defaults.set(data, forKey: Key.nightHRVSamples.rawValue)
+            }
+        }
     }
 
     private func boolValue(_ key: Key, default def: Bool) -> Bool {

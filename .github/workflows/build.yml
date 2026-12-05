@@ -9,6 +9,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# 避免并行构建互相覆盖 Release / apps.json
+concurrency:
+  group: ios-build
+  cancel-in-progress: false
+
 jobs:
   build:
     # macos-13 镜像已于 2025-12-04 退役（标签失效会导致任务永远 queued）；
@@ -73,15 +78,36 @@ jobs:
         run: |
           DATE=$(date -u +%Y-%m-%dT%H:%M:%S.0000000Z)
           SIZE=$(stat -f%z Leaptic.ipa)
-          echo "发布 v${VERSION}（${SIZE} 字节）"
+          # changelog 取触发构建的 commit 标题（AltStore 更新页展示）
+          MSG=$(git log -1 --pretty=%s | cut -c1-300)
+          [ -z "$MSG" ] && MSG="CI 自动构建"
+          echo "发布 v${VERSION}（${SIZE} 字节）：${MSG}"
+          # 重跑/重试时 tag 可能已存在：先删旧 release（连带 tag）再建，避免流程中断
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            gh release delete "v${VERSION}" --yes --cleanup-tag || true
+          fi
           gh release create "v${VERSION}" Leaptic.ipa \
             --title "v${VERSION}" \
             --notes "CI 自动构建 ${GITHUB_SHA:0:7}（SideStore / AltStore 从源更新）"
-          jq --arg v "$VERSION" --arg d "$DATE" --argjson s "$SIZE" '
+          # 回写源：新版本条目插入 versions 队首（保留历史 changelog），
+          # 顶层 version/versionDate/size 指向最新版，downloadURL 固定走 latest
+          URL=$(jq -r '.apps[0].downloadURL' source/apps.json)
+          jq --arg v "$VERSION" --arg d "$DATE" --argjson s "$SIZE" --arg msg "$MSG" --arg url "$URL" '
             .apps[0].version = $v | .apps[0].versionDate = $d | .apps[0].size = $s |
-            .apps[0].versions[0].version = $v | .apps[0].versions[0].date = $d | .apps[0].versions[0].versionDate = $d | .apps[0].versions[0].size = $s' \
+            .apps[0].versions |= [{
+              "version": $v,
+              "date": $d,
+              "versionDate": $d,
+              "localizedDescription": $msg,
+              "downloadURL": $url,
+              "size": $s,
+              "minOSVersion": "16.0",
+              "maxOSVersion": "99.0"
+            }] + .' \
             source/apps.json > /tmp/apps.json
           mv /tmp/apps.json source/apps.json
+          # 远端可能有新提交（如上次手动改过源），rebase 后再推
+          git pull --rebase origin main || true
           git add source/apps.json
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \

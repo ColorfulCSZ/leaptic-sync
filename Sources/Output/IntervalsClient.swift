@@ -20,8 +20,9 @@ struct IntervalsClient {
         return f
     }()
 
-    /// 上传单日 wellness
-    func upload(summary: DaySummary) async throws {
+    /// 上传单日 wellness。
+    /// nightHRV：夜间巡测当日有效会话的中位数（毫秒），比固件小时级历史的均值更准，非空时优先。
+    func upload(summary: DaySummary, nightHRV: Double? = nil) async throws {
         guard !apiKey.isEmpty else {
             throw IntervalsError(errorDescription: "未配置 Intervals.icu API key")
         }
@@ -30,14 +31,24 @@ struct IntervalsClient {
             throw IntervalsError(errorDescription: "URL 无效")
         }
 
-        // 1) GET 当日文档（不存在则从空文档开始）
+        // 1) GET 当日文档。404 = 当日无数据（从空文档开始）；
+        // 网络错误 / 其他状态码则中止上传——空文档合并会把手表等其他来源写入的字段清掉
         var doc: [String: Any] = [:]
         var getReq = URLRequest(url: url)
         applyCommon(&getReq)
         getReq.httpMethod = "GET"
-        if let (data, resp) = try? await URLSession.shared.data(for: getReq),
-           let http = resp as? HTTPURLResponse, http.statusCode == 200,
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        let getData: Data
+        let getResp: URLResponse
+        do {
+            (getData, getResp) = try await URLSession.shared.data(for: getReq)
+        } catch {
+            throw IntervalsError(errorDescription: "无法读取 Intervals 当日文档（\(error.localizedDescription)），已中止上传以保护其他来源数据")
+        }
+        if let http = getResp as? HTTPURLResponse, http.statusCode != 200 && http.statusCode != 404 {
+            throw IntervalsError(errorDescription: "Intervals 返回 HTTP \(http.statusCode)，已中止上传")
+        }
+        if getResp is HTTPURLResponse,
+           let obj = try? JSONSerialization.jsonObject(with: getData) as? [String: Any] {
             doc = obj
         }
 
@@ -49,7 +60,7 @@ struct IntervalsClient {
         if let v = summary.avgSleepingHR {
             doc["avgSleepingHR"] = Int(v.rounded())
         }
-        if let v = summary.avgHRV {
+        if let v = nightHRV ?? summary.avgHRV {
             let ms = Int(v.rounded())
             doc["hrv"] = ms
             doc["hrvSDNN"] = ms
@@ -79,7 +90,7 @@ struct IntervalsClient {
         }
     }
 
-    /// 测试 API key 是否有效（GET 当日 wellness）
+    /// 测试 API key 是否有效（GET 当日 wellness；404 = 当日无数据但认证通过）
     func testConnection() async throws {
         guard !apiKey.isEmpty else {
             throw IntervalsError(errorDescription: "未配置 Intervals.icu API key")
@@ -91,8 +102,8 @@ struct IntervalsClient {
         var req = URLRequest(url: url)
         applyCommon(&req)
         let (_, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        guard code == 200 || code == 404 else {
             throw IntervalsError(errorDescription: "连接失败：HTTP \(code)")
         }
     }

@@ -99,6 +99,29 @@ enum FrameCodec {
         [UInt8(clamping: dayOffset)]
     }
 
+    // MARK: 手动 HRV 测量会话（opcode 105/106，type 10；规格 §5.8）
+    // 对应官方 StartHeartRateReq.getSimpleReq(TYPE_HRV=10) / StopHeartRateReq.stopHrv(当前值)：
+    // 开始 = [10, 0]；停止 = [10, 会话最后 HRV 值, 0]（官方在 80 秒超时后发）
+
+    static func startHRVMeasurePayload() -> [UInt8] {
+        [10, 0]
+    }
+
+    static func stopHRVMeasurePayload(lastValue: Int) -> [UInt8] {
+        [10, UInt8(clamping: lastValue), 0]
+    }
+
+    /// type-10 流帧解析（★ 2026-12-05 真机验证，probe_hrv_session.py）：
+    /// [10][状态][HRV lo][HRV hi][?][RR lo][RR hi]…，帧率约 0.5s/帧
+    /// - HRV：小端双字节；会话前段为 0，戒指算完（实测 ~54s）才报一次最终值
+    /// - RR：小端双字节毫秒，逐帧更新（波动即逐搏变异）→ 60000/RR = 实时 BPM
+    static func parseHRVMeasureFrame(_ payload: [UInt8]) -> (value: Int, rrMillis: Int, status: UInt8)? {
+        guard payload.count >= 7, payload[0] == 10 else { return nil }
+        let value = Int(payload[2]) | (Int(payload[3]) << 8)
+        let rr = Int(payload[5]) | (Int(payload[6]) << 8)
+        return (value, rr, payload[1])
+    }
+
     // MARK: 监测设置（均为 MixtureReq：[子命令][参数…]，ACK 应答）
 
     /// 心率监测设置（opcode 22，HeartRateSettingReq）：
