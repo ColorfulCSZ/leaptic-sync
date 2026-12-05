@@ -13,12 +13,22 @@
       "iconURL": "https://cdn.jsdelivr.net/gh/ColorfulCSZ/leaptic-sync@main/source/icon.png",
       "tintColor": "4F46E5",
       "beta": false,
-      "version": "0.2.1.41",
-      "versionDate": "2026-12-04T02:03:44.0000000Z",
+      "version": "0.2.1.43",
+      "versionDate": "2026-12-05T07:51:27.0000000Z",
       "versionDescription": "修复相机遥控与找手机：opcode 已按官方源码确认（拍照=2、找手机=34），进入相机页自动武装戒指手势、退出自动解除；新增「相机遥控/找手机提醒」开关（对齐原厂智能触控）。",
       "downloadURL": "https://github.com/ColorfulCSZ/leaptic-sync/releases/latest/download/Leaptic.ipa",
-      "size": 650711,
+      "size": 721646,
       "versions": [
+        {
+          "version": "0.2.1.43",
+          "date": "2026-12-05T07:51:27.0000000Z",
+          "versionDate": "2026-12-05T07:51:27.0000000Z",
+          "localizedDescription": "修复编译错误：iOS16 onChange 重载、LocalStore let 赋值、specifier 插值",
+          "downloadURL": "https://github.com/ColorfulCSZ/leaptic-sync/releases/latest/download/Leaptic.ipa",
+          "size": 721646,
+          "minOSVersion": "16.0",
+          "maxOSVersion": "99.0"
+        },
         {
           "version": "0.2.1.41",
           "date": "2026-12-04T02:03:44.0000000Z",
