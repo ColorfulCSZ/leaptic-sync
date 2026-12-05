@@ -29,9 +29,23 @@ struct LocalStore {
         case nightPatrolInterval = "hrv.nightPatrolInterval"
         case nightPatrolPrecise = "hrv.nightPatrolPrecise"
         case nightHRVSamples = "hrv.nightSamples"
+        case settingsMigration20261205 = "settings.migration20261205"
     }
 
     private let defaults = UserDefaults.standard
+
+    /// 一次性迁移：老版本默认把心率间隔存成 5，升级后强制回到 1 分钟；
+    /// 同时清掉完整同步节流，保证升级后首启一定拉一次体温/血氧历史。
+    static func migrateIfNeeded() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: Key.settingsMigration20261205.rawValue) else { return }
+        let v = defaults.integer(forKey: Key.hrIntervalMinutes.rawValue)
+        if v == 0 || v == 5 {
+            defaults.set(1, forKey: Key.hrIntervalMinutes.rawValue)
+        }
+        defaults.removeObject(forKey: Key.lastFullSyncDate.rawValue)
+        defaults.set(true, forKey: Key.settingsMigration20261205.rawValue)
+    }
 
     var apiKey: String {
         get { defaults.string(forKey: Key.apiKey.rawValue) ?? "" }

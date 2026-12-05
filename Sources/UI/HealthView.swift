@@ -106,7 +106,7 @@ struct HealthView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                 } else {
-                    Label("同步", systemImage: "arrow.triangle.2.circlepath")
+                    Label("完整同步（含体温）", systemImage: "arrow.triangle.2.circlepath")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)

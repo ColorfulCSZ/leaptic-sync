@@ -20,6 +20,10 @@ struct LeapticApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var engine = SyncEngine()
 
+    init() {
+        LocalStore.migrateIfNeeded()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()

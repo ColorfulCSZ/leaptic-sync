@@ -27,6 +27,8 @@ final class SyncEngine: ObservableObject {
     @Published var records: [DaySummary] = []
     /// 设置下发 / 找设备等一次性操作的结果提示
     @Published var actionMessage: String?
+    /// 同步过程中的非致命告警（例如体温串口未就绪），结束时汇总显示
+    private var legacyWarning: String?
 
     let ble = BLESession()
     private lazy var commands = CommandClient(ble: ble)
@@ -47,6 +49,8 @@ final class SyncEngine: ObservableObject {
         guard !started else { return }
         started = true
         Self.active = self
+        LocalStore.migrateIfNeeded()
+        store = LocalStore()
         DevicePushMonitor.shared.attach(ble)
         records = recordStore.load()
         // 旁观帧驱动夜间巡测：戒指每分钟一帧状态心跳（0C 63 01），
@@ -131,6 +135,7 @@ final class SyncEngine: ObservableObject {
         let quickMode = quick || UIApplication.shared.applicationState != .active
         isSyncing = true
         commandBusy = true
+        legacyWarning = nil
         defer {
             isSyncing = false
             commandBusy = false
@@ -300,8 +305,15 @@ final class SyncEngine: ObservableObject {
             lastSync = Date()
             firmware = ble.firmware
             phase = .done
+            var messages: [String] = []
             if hkFailed > 0 || ivFailed > 0 {
-                actionMessage = "同步完成，但有 \(hkFailed) 次 Apple 健康写入、\(ivFailed) 次 Intervals 上传失败；下次同步会自动重试。"
+                messages.append("同步完成，但有 \(hkFailed) 次 Apple 健康写入、\(ivFailed) 次 Intervals 上传失败；下次同步会自动重试。")
+            }
+            if let warning = legacyWarning {
+                messages.append(warning)
+            }
+            if !messages.isEmpty {
+                actionMessage = messages.joined(separator: "；")
             }
         } catch {
             phase = .failed(Self.describe(error))
@@ -815,7 +827,10 @@ final class SyncEngine: ObservableObject {
 
     /// 体温历史（action 37）→ [dayOffset: 30 分钟级体温序列]
     private func fetchLegacyTemperature() async -> [Int: [TimedValue]] {
-        guard let frames = await legacyRequest(action: 37) else { return [:] }
+        guard let frames = await legacyRequest(action: 37), !frames.isEmpty else {
+            legacyWarning = "体温同步失败：大数据串口未就绪或戒指未返回历史帧，请贴近戒指后点「完整同步」重试"
+            return [:]
+        }
         var out: [Int: [TimedValue]] = [:]
         for frame in frames {
             let bytes = [UInt8](frame)
@@ -836,7 +851,8 @@ final class SyncEngine: ObservableObject {
     /// 且体温/血氧均为一天一帧连发（实测体温 4 天 = 4 帧连发），
     /// 用静默收尾模式等齐所有兄弟帧，只拿首帧会丢掉其余天
     private func legacyRequest(action: UInt8, timeout: TimeInterval = 15) async -> [Data]? {
-        for _ in 0..<15 where !ble.isSerialReady {
+        // 大数据串口特征通常晚于命令特征；最多等 10 秒，避免刚连上就静默放弃体温/血氧。
+        for _ in 0..<50 where !ble.isSerialReady {
             try? await Task.sleep(nanoseconds: 200_000_000)
         }
         guard ble.isReady, ble.isSerialReady else { return nil }
