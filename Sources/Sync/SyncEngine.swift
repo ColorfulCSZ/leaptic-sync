@@ -856,15 +856,21 @@ final class SyncEngine: ObservableObject {
             try? await Task.sleep(nanoseconds: 200_000_000)
         }
         guard ble.isReady, ble.isSerialReady else { return nil }
-        let collector = SerialFrameCollector(
-            expectedActions: [Int(action)],
-            completeOnExpected: false,
-            quietSeconds: 2.5
-        )
-        ble.onSerialNotification = { data in collector.feed(data) }
-        defer { ble.onSerialNotification = nil }
-        ble.sendSerial(LargeDataCodec.encodeFrame(action: action, payload: Data([0x03])))
-        return await collector.wait(timeout: timeout)
+        // 刚连上时戒指可能还没准备好历史流；首轮空结果时隔 1 秒重发一次。
+        for _ in 0..<2 {
+            let collector = SerialFrameCollector(
+                expectedActions: [Int(action)],
+                completeOnExpected: false,
+                quietSeconds: 2.5
+            )
+            ble.onSerialNotification = { data in collector.feed(data) }
+            ble.sendSerial(LargeDataCodec.encodeFrame(action: action, payload: Data([0x03])))
+            let frames = await collector.wait(timeout: timeout)
+            ble.onSerialNotification = nil
+            if !frames.isEmpty { return frames }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        return nil
     }
 
     /// 天块 → 睡眠块序列：起始 = 当日 0 点 + 入睡分钟，逐段顺推；醒来 <= 入睡 表示跨午夜

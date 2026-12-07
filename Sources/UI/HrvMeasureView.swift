@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - HRV 测量页（opcode 105/106 type-10 会话，规格 §5.8）
 // 进入页面自动开始一次 80 秒测量会话，离开自动停止。
@@ -126,6 +127,15 @@ struct HrvMeasureView: View {
         }
     }
 
+    private func copyNightSamples() {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        let text = engine.nightSamples.map { s in
+            "\(f.string(from: s.t))\t\(Int(s.v))ms\t\(s.frames)帧"
+        }.joined(separator: "\n")
+        UIPasteboard.general.string = text.isEmpty ? "暂无夜间样本" : text
+    }
+
     /// 夜间巡测最近样本列表
     @ViewBuilder
     private var nightSection: some View {
@@ -134,6 +144,11 @@ struct HrvMeasureView: View {
                 Label("睡眠期自动测量", systemImage: "moon.zzz.fill")
                     .font(.subheadline.weight(.medium))
                 Spacer()
+                Button {
+                    copyNightSamples()
+                } label: {
+                    Text("复制样本").font(.caption)
+                }
                 NavigationLink {
                     NightPatrolHelpView()
                 } label: {
@@ -172,14 +187,14 @@ struct NightPatrolHelpView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("为什么睡眠期 HRV 值得更密地测？")
                     .font(.headline)
-                Text("戒指后台 HRV 采样间隔由固件固定（实测约每小时 1 点），睡眠期的 HRV 变化趋势会被严重稀释。夜间巡测在睡眠时间窗内每 15/30/60 分钟自动发起一次官方同款 80 秒测量会话，把分辨率提升到半小时级。")
+                Text("戒指后台 HRV 采样间隔由固件固定（实测约每小时 1 点），睡眠期的 HRV 变化趋势会被严重稀释。夜间巡测在睡眠时间窗内每 15/30/60 分钟自动发起一次官方同款测量会话；真机约 54 秒算出结果，150 秒只是容忍迟到值的上限。")
                 Text("准确性保障")
                     .font(.headline)
                 VStack(alignment: .leading, spacing: 6) {
                     Label("睡眠时身体静止、佩戴贴合，恰是 PPG 测量质量最好的场景", systemImage: "checkmark.circle")
-                    Label("每次会话丢弃前 30 秒启动期读数，取稳定段中位数", systemImage: "checkmark.circle")
+                    Label("会话报出的 HRV 值有 1 个即有效，多次则取中位数", systemImage: "checkmark.circle")
                     Label("异常值（<10 或 >200 ms）整段丢弃不写入", systemImage: "checkmark.circle")
-                    Label("样本带精确时间窗写入 Apple 健康，并与戒指自身的历史数据互不覆盖", systemImage: "checkmark.circle")
+                    Label("样本带精确时间窗写入 Apple 健康；不覆盖戒指自身历史，用于 Intervals 上传时优先采用", systemImage: "checkmark.circle")
                 }
                 .font(.subheadline)
                 Text("限制说明")

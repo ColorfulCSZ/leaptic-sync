@@ -193,13 +193,6 @@ struct HealthView: View {
                      sub: hrvVals.isEmpty ? nil : "最高 \(hrvVals.max()!) ms",
                      points: s.hrv.map { Self.hrvPoints($0, dayStart: s.dayStart) } ?? [])
 
-                // 睡眠 HRV（估算，仅由睡眠心率推算，不写健康/Intervals）
-                tile(.sleepHRV,
-                     value: s.estimatedSleepHRV.map { String(format: "%.0f", $0) } ?? "—",
-                     unit: "ms",
-                     sub: "由睡眠心率估算，仅看趋势",
-                     points: DaySummary.sleepHRVEstimatePoints(s))
-
                 // 睡眠心率
                 tile(.sleepHR,
                      value: s.avgSleepingHR.map { String(format: "%.0f", $0) } ?? "—",
@@ -241,10 +234,14 @@ struct HealthView: View {
 
                 // 体温
                 let tempVals = s.temperature.map(\.value).filter { $0 > 0 }
+                let tempRange = rangeText(tempVals, fmt: "%.1f", suffix: "℃")
+                let tempSub = tempVals.isEmpty
+                    ? temperatureHint()
+                    : [tempRange, temperatureHint()].compactMap { $0 }.joined(separator: "；")
                 tile(.temperature,
                      value: avgText(tempVals, fmt: "%.2f"),
                      unit: "℃",
-                     sub: rangeText(tempVals, fmt: "%.1f", suffix: "℃"),
+                     sub: tempSub,
                      points: s.temperature.map {
                         ChartPoint(id: $0.minute,
                                    date: s.dayStart.addingTimeInterval(TimeInterval($0.minute * 60)),
@@ -398,6 +395,14 @@ struct HealthView: View {
         let day = DeviceTime.localMidnight(dayOffset: dayOffset)
         let key = DaySummary.dateFormatter.string(from: day)
         return engine.records.first { $0.wellnessDate == key }
+    }
+
+    /// 当天体温为空时，提示最近一次有体温的日期，避免误以为戒指没有数据。
+    private func temperatureHint() -> String {
+        guard let latest = engine.records.first(where: { $0.temperature.contains { $0.value > 0 } }) else {
+            return "暂无体温；请点「完整同步（含体温）」重试"
+        }
+        return "最近有体温：\(latest.dayStart.formatted(date: .abbreviated, time: .omitted))，点左箭头查看"
     }
 
     /// 近 7 天（含今天）按日期升序

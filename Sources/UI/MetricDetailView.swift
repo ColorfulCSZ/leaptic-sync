@@ -10,7 +10,6 @@ enum MetricDetail: String, Hashable {
     case heartRate = "心率"
     case restingHR = "静息心率"
     case hrv = "HRV"
-    case sleepHRV = "睡眠HRV(估算)"
     case sleepHR = "睡眠心率"
     case sleep = "睡眠"
     case stress = "压力"
@@ -20,7 +19,7 @@ enum MetricDetail: String, Hashable {
     var unit: String {
         switch self {
         case .heartRate, .restingHR, .sleepHR: return "bpm"
-        case .hrv, .sleepHRV: return "ms"
+        case .hrv: return "ms"
         case .stress: return ""
         case .spo2: return "%"
         case .temperature: return "℃"
@@ -33,7 +32,6 @@ enum MetricDetail: String, Hashable {
         case .heartRate: return .red
         case .restingHR: return .pink
         case .hrv: return .purple
-        case .sleepHRV: return .indigo
         case .sleepHR: return .pink
         case .sleep: return .blue
         case .stress: return .orange
@@ -42,14 +40,8 @@ enum MetricDetail: String, Hashable {
         }
     }
 
-    /// 详情页底部补充说明（如估算口径）
-    var footnote: String? {
-        switch self {
-        case .sleepHRV:
-            return "估算口径：由睡眠期间的分钟级心率反推 RR 间期取相邻差分均方根（RMSSD-like）。心率经设备平均化，估算值系统性偏低，仅看趋势，不与真实 HRV 直接比较，不写入 Apple 健康/Intervals。"
-        default: return nil
-        }
-    }
+    /// 详情页底部补充说明
+    var footnote: String? { nil }
 }
 
 enum DetailRange: String, CaseIterable {
@@ -308,7 +300,7 @@ struct MetricDetailView: View {
     private func formatValue(_ v: Double) -> String {
         switch metric {
         case .heartRate, .restingHR, .sleepHR: return String(format: "%.0f bpm", v)
-        case .hrv, .sleepHRV: return String(format: "%.0f ms", v)
+        case .hrv: return String(format: "%.0f ms", v)
         case .stress: return String(format: "%.0f", v)
         case .spo2: return String(format: "%.0f %%", v)
         case .temperature: return String(format: "%.2f ℃", v)
@@ -351,8 +343,6 @@ struct MetricDetailView: View {
         case .hrv:
             guard let hrv = s.hrv else { return [] }
             return HealthView.hrvPoints(hrv, dayStart: s.dayStart)
-        case .sleepHRV:
-            return DaySummary.sleepHRVEstimatePoints(s)
         case .sleepHR:
             return DaySummary.sleepingHRPoints(s)
         case .stress:
@@ -393,7 +383,6 @@ struct MetricDetailView: View {
         case .heartRate: return s.hrStats?.avg
         case .restingHR: return s.restingHR.map(Double.init)
         case .hrv: return s.avgHRV
-        case .sleepHRV: return s.estimatedSleepHRV
         case .sleepHR: return s.avgSleepingHR
         case .stress: return s.pressureAvg
         case .spo2:

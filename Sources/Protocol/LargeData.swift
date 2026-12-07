@@ -47,26 +47,34 @@ struct LargeDataReassembler {
 
     mutating func feed(_ chunk: Data) -> [Data] {
         var frames: [Data] = []
-        if chunk.count >= 6, chunk[chunk.startIndex] == 0xBC {
-            expected = Int(chunk[chunk.index(chunk.startIndex, offsetBy: 2)])
-                | (Int(chunk[chunk.index(chunk.startIndex, offsetBy: 3)]) << 8)
-            buffer = chunk
-            if buffer.count - 6 >= expected {
-                frames.append(buffer)
-                reset()
+        var rest = chunk
+        // 一次通知可能粘包多帧（体温一天一帧连发）；必须逐帧拆完，不能只取首帧。
+        while !rest.isEmpty {
+            if !assembling {
+                guard rest.count >= 6, rest[rest.startIndex] == 0xBC else { break }
+                expected = Int(rest[rest.index(rest.startIndex, offsetBy: 2)])
+                    | (Int(rest[rest.index(rest.startIndex, offsetBy: 3)]) << 8)
+                buffer = Data()
+                let take = min(expected + 6, rest.count)
+                buffer.append(rest.prefix(take))
+                rest = Data(rest.dropFirst(take))
+                if buffer.count - 6 >= expected {
+                    frames.append(buffer)
+                    reset()
+                } else {
+                    assembling = true
+                }
             } else {
-                assembling = true
+                let need = max(0, expected + 6 - buffer.count)
+                let take = min(need, rest.count)
+                guard take > 0 else { break }
+                buffer.append(rest.prefix(take))
+                rest = Data(rest.dropFirst(take))
+                if buffer.count - 6 >= expected {
+                    frames.append(buffer)
+                    reset()
+                }
             }
-            return frames
-        }
-        guard assembling else { return frames } // 孤儿分片丢弃
-        buffer.append(chunk)
-        let got = buffer.count - 6
-        if got == expected {
-            frames.append(buffer)
-            reset()
-        } else if got > expected {
-            reset()
         }
         return frames
     }
@@ -159,7 +167,10 @@ final class SerialFrameCollector {
     func feed(_ chunk: Data) {
         lock.lock()
         frames.append(contentsOf: reasm.feed(chunk))
-        let actions = Set(frames.map { Int($0[$0.index($0.startIndex, offsetBy: 1)]) })
+        let actions = Set(frames.compactMap { frame -> Int? in
+            guard frame.count > 1 else { return nil }
+            return Int(frame[frame.index(frame.startIndex, offsetBy: 1)])
+        })
         let complete = completeOnExpected && actions.isSuperset(of: expectedActions)
         let snapshot = frames
         var cont: CheckedContinuation<[Data], Never>?
