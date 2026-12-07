@@ -24,6 +24,7 @@ struct LocalStore {
         case alarmEnabled = "device.alarmEnabled"
         // 夜间 HRV 巡测（睡眠窗内定时跑 80 秒 type-10 测量会话）
         case nightPatrolEnabled = "hrv.nightPatrolEnabled"
+        case nightPatrolFollowSleep = "hrv.nightPatrolFollowSleep"
         case nightStartMinutes = "hrv.nightStartMinutes"
         case nightEndMinutes = "hrv.nightEndMinutes"
         case nightPatrolInterval = "hrv.nightPatrolInterval"
@@ -127,6 +128,13 @@ struct LocalStore {
     var nightPatrolEnabled: Bool {
         get { boolValue(.nightPatrolEnabled, default: false) }
         set { defaults.set(newValue, forKey: Key.nightPatrolEnabled.rawValue) }
+    }
+
+    /// 跟随睡眠监测窗口：用最近 7 天的真实入睡/醒来时间推断巡测窗口，默认开启。
+    /// 关闭时回退到下面手写的就寝/起床时间。
+    var nightPatrolFollowSleep: Bool {
+        get { boolValue(.nightPatrolFollowSleep, default: true) }
+        set { defaults.set(newValue, forKey: Key.nightPatrolFollowSleep.rawValue) }
     }
 
     /// 就寝时间（当日 0 点起分钟数，默认 23:00）

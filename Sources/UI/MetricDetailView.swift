@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import Charts
+import UIKit
 
 // MARK: - 指标详情页（参考 Apple 健康 / 华为运动健康）
 // 顶部粒度切换（日 / 周 / 月）→ 统计值（平均/最高/最低）→ 趋势图
@@ -74,10 +75,22 @@ struct MetricDetailView: View {
                 }
                 .pickerStyle(.segmented)
 
+                if metric == .temperature {
+                    Button {
+                        copyTemperatureSamples()
+                    } label: {
+                        Label("复制体温样本", systemImage: "doc.on.doc")
+                            .font(.caption)
+                    }
+                }
+
                 if metric == .sleep {
                     sleepContent
                 } else {
                     metricContent
+                    if metric == .hrv, range == .day, let s = summary(for: dayOffset) {
+                        nightHRVSection(s)
+                    }
                 }
 
                 if let note = metric.footnote {
@@ -145,6 +158,52 @@ struct MetricDetailView: View {
         } else {
             ScrubChart(points: pts, color: metric.color, unit: metric.unit, showPoints: true, dayView: false)
         }
+    }
+
+    private func copyTemperatureSamples() {
+        let lines = engine.records.compactMap { s -> String? in
+            let vals = s.temperature.map(\.value).filter { $0 > 0 }
+            guard !vals.isEmpty else { return nil }
+            let avg = vals.reduce(0, +) / Double(vals.count)
+            return "\(s.wellnessDate)\t均值 \(String(format: "%.2f", avg))℃\t\(vals.count) 点\t\(String(format: "%.1f", vals.min()!))–\(String(format: "%.1f", vals.max()!))℃"
+        }
+        UIPasteboard.general.string = lines.isEmpty ? "暂无体温样本" : lines.joined(separator: "\n")
+    }
+
+    /// HRV 详情页：睡眠块内夜间巡测样本曲线（最终睡眠 HRV）
+    @ViewBuilder
+    private func nightHRVSection(_ s: DaySummary) -> some View {
+        let samples = SyncEngine.sleepHRVSamples(
+            forWellnessDate: s.wellnessDate, samples: engine.nightSamples, records: engine.records)
+        let pts = samples.map {
+            ChartPoint(id: Int($0.t.timeIntervalSince1970), date: $0.t, value: $0.v)
+        }
+        let vals = samples.map(\.v).sorted()
+        let avg = vals.isEmpty ? 0.0 : vals.reduce(0, +) / Double(vals.count)
+        let lo = vals.first ?? 0
+        let hi = vals.last ?? 0
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("睡眠期 HRV 曲线").font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("\(samples.count) 次").font(.caption).foregroundColor(.secondary)
+            }
+            if pts.isEmpty {
+                Text("当夜没有落在睡眠块内的巡测样本")
+                    .font(.caption).foregroundColor(.secondary)
+            } else {
+                statRow([
+                    ("均值", String(format: "%.0f ms", avg)),
+                    ("最低", String(format: "%.0f ms", lo)),
+                    ("最高", String(format: "%.0f ms", hi)),
+                ])
+                ScrubChart(points: pts, color: .indigo, unit: "ms", showPoints: true)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .secondarySystemBackground)))
     }
 
     // MARK: - 睡眠

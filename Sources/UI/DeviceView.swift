@@ -26,6 +26,7 @@ struct DeviceView: View {
 
     // 夜间 HRV 巡测
     @AppStorage(LocalStore.Key.nightPatrolEnabled.rawValue) private var nightPatrolEnabled = false
+    @AppStorage(LocalStore.Key.nightPatrolFollowSleep.rawValue) private var nightPatrolFollowSleep = true
     @AppStorage(LocalStore.Key.nightPatrolInterval.rawValue) private var nightPatrolInterval = 30
     @AppStorage(LocalStore.Key.nightPatrolPrecise.rawValue) private var nightPatrolPrecise = false
     @State private var nightStart = Date()
@@ -148,10 +149,14 @@ struct DeviceView: View {
                         .onChange(of: nightPatrolEnabled) { _ in engine.scheduleNightPatrol() }
 
                     if nightPatrolEnabled {
-                        DatePicker("就寝", selection: $nightStart, displayedComponents: .hourAndMinute)
-                            .onChange(of: nightStart) { _ in saveNightWindow() }
-                        DatePicker("起床", selection: $nightEnd, displayedComponents: .hourAndMinute)
-                            .onChange(of: nightEnd) { _ in saveNightWindow() }
+                        Toggle("跟随睡眠监测窗口（推荐）", isOn: $nightPatrolFollowSleep)
+                            .onChange(of: nightPatrolFollowSleep) { _ in engine.scheduleNightPatrol() }
+                        if !nightPatrolFollowSleep {
+                            DatePicker("就寝", selection: $nightStart, displayedComponents: .hourAndMinute)
+                                .onChange(of: nightStart) { _ in saveNightWindow() }
+                            DatePicker("起床", selection: $nightEnd, displayedComponents: .hourAndMinute)
+                                .onChange(of: nightEnd) { _ in saveNightWindow() }
+                        }
                         Picker("测量间隔", selection: $nightPatrolInterval) {
                             ForEach([15, 30, 60], id: \.self) { m in
                                 Text("每 \(m) 分钟").tag(m)
@@ -163,7 +168,7 @@ struct DeviceView: View {
                                 .font(.footnote)
                                 .foregroundColor(.secondary)
                         }
-                        Text("睡眠时间窗内自动跑 HRV 测量会话，结果写入 Apple 健康。戒指自身每小时 1 点的 HRV 太稀，巡测把睡眠期分辨率提到半小时级；手机偶尔唤醒 App 即可，漏测由戒指自身数据兜底。")
+                        Text("开启「跟随睡眠监测」后，用最近 7 天真实入睡/醒来时间推断巡测窗口，前后各放宽 20 分钟；同步完成后还会按真实睡眠块过滤统计，清醒时测到的点不会混入睡眠 HRV。关闭时可手动指定窗口。")
                             .font(.footnote)
                             .foregroundColor(.secondary)
                     }

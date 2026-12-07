@@ -293,7 +293,8 @@ final class SyncEngine: ObservableObject {
                 // HRV 优先用夜间巡测当日会话中位数（更准），无巡测样本回落固件历史均值
                 for s in summaries {
                     let merged = records.first { $0.wellnessDate == s.wellnessDate } ?? s
-                    let nightHRV = Self.nightHRVOverride(forWellnessDate: merged.wellnessDate, samples: nightSamples)
+                    let nightHRV = Self.nightHRVOverride(
+                        forWellnessDate: merged.wellnessDate, samples: nightSamples, records: records)
                     do { try await client.upload(summary: merged, nightHRV: nightHRV) } catch { ivFailed += 1 }
                 }
             }
@@ -702,7 +703,7 @@ final class SyncEngine: ObservableObject {
     /// 每分钟帧 / Timer 到点：检查是否该起一次夜间会话（幂等）
     private func patrolTick() {
         let cfg = LocalStore()
-        guard cfg.nightPatrolEnabled, cfg.isNightWindow() else { return }
+        guard cfg.nightPatrolEnabled, inPatrolWindow(cfg) else { return }
         guard ble.isReady else { return }
         guard !isSyncing, !commandBusy, !hrvMeasuring, !measuring else { return }
         if let last = lastNightSessionAt,
@@ -710,6 +711,50 @@ final class SyncEngine: ObservableObject {
             return
         }
         startHRVMeasure(nightMode: true)
+    }
+
+    private static func minuteOfDay(_ date: Date) -> Int {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return (c.hour ?? 0) * 60 + (c.minute ?? 0)
+    }
+
+    private static func medianInt(_ values: [Int]) -> Int? {
+        guard !values.isEmpty else { return nil }
+        let s = values.sorted()
+        return s[s.count / 2]
+    }
+
+    /// 跟随睡眠监测：用最近 7 天真实入睡/醒来时间的中位数推断巡测窗口。
+    /// 前后各放宽 20 分钟，避免睡眠记录尚未同步时错过入睡段；无历史睡眠时返回 nil 回退手动窗口。
+    private func effectiveNightWindow() -> (start: Int, end: Int)? {
+        let cfg = LocalStore()
+        guard cfg.nightPatrolFollowSleep else { return nil }
+        let cutoff = Date().addingTimeInterval(-7 * 86400)
+        let recent = records.filter { $0.dayStart >= cutoff }
+        let starts = recent.compactMap { s -> Int? in
+            let blocks = s.sleepBlocks.filter { $0.stage != .awake }
+            guard let first = blocks.min(by: { $0.start < $1.start }) else { return nil }
+            return Self.minuteOfDay(first.start)
+        }
+        let ends = recent.compactMap { s -> Int? in
+            let blocks = s.sleepBlocks.filter { $0.stage != .awake }
+            guard let last = blocks.max(by: { $0.end < $1.end }) else { return nil }
+            return Self.minuteOfDay(last.end)
+        }
+        guard let sm = Self.medianInt(starts), let em = Self.medianInt(ends), sm != em else { return nil }
+        let start = (sm - 20 + 1440) % 1440
+        let end = (em + 20 + 1440) % 1440
+        return (start, end)
+    }
+
+    private func inPatrolWindow(_ cfg: LocalStore) -> Bool {
+        if let w = effectiveNightWindow() {
+            let cur = Self.minuteOfDay(Date())
+            return w.start <= w.end
+                ? (cur >= w.start && cur < w.end)
+                : (cur >= w.start || cur < w.end)
+        }
+        return cfg.isNightWindow()
     }
 
     // MARK: - 夜间巡测样本归属（Intervals wellness 上传用）
@@ -724,9 +769,27 @@ final class SyncEngine: ObservableObject {
         return DaySummary.dateFormatter.string(from: day)
     }
 
-    /// 当日夜间巡测有效会话的中位数（毫秒）；无样本返回 nil
-    static func nightHRVOverride(forWellnessDate date: String, samples: [LocalStore.NightHRVPoint]) -> Double? {
-        let vals = samples.filter { wellnessDate(of: $0) == date }.map(\.v).sorted()
+    /// 某天真实睡眠块内匹配的夜间 HRV 样本（按时间正序）。
+    /// 睡眠记录缺失时回退到按 12 点归属的旧口径，保证首次使用仍有数据。
+    static func sleepHRVSamples(forWellnessDate date: String,
+                                samples: [LocalStore.NightHRVPoint],
+                                records: [DaySummary]) -> [LocalStore.NightHRVPoint] {
+        let candidates = samples.filter { wellnessDate(of: $0) == date }.sorted { $0.t < $1.t }
+        guard let summary = records.first(where: { $0.wellnessDate == date }),
+              !summary.sleepBlocks.isEmpty else { return candidates }
+        let inSleep = candidates.filter { p in
+            summary.sleepBlocks.contains { block in
+                block.stage != .awake && p.t >= block.start && p.t < block.end
+            }
+        }
+        return inSleep.isEmpty ? candidates : inSleep
+    }
+
+    /// 当日夜间巡测有效会话的中位数（毫秒）；只取睡眠块内样本，无样本返回 nil
+    static func nightHRVOverride(forWellnessDate date: String,
+                                 samples: [LocalStore.NightHRVPoint],
+                                 records: [DaySummary]) -> Double? {
+        let vals = sleepHRVSamples(forWellnessDate: date, samples: samples, records: records).map(\.v).sorted()
         guard !vals.isEmpty else { return nil }
         return vals[vals.count / 2]
     }

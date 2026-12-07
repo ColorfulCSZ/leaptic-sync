@@ -185,13 +185,22 @@ struct HealthView: View {
                      sub: avgText(hrVals.map { Double($0) }, fmt: "全天均值 %.0f bpm"),
                      points: [])
 
-                // HRV
+                // HRV：优先展示落在睡眠块内的夜间巡测曲线，回退戒指历史 HRV
                 let hrvVals = (s.hrv?.slots ?? []).filter { $0 > 0 }
+                let nightHRVPoints = SyncEngine.sleepHRVSamples(
+                    forWellnessDate: s.wellnessDate, samples: engine.nightSamples, records: engine.records)
+                    .map { ChartPoint(id: Int($0.t.timeIntervalSince1970), date: $0.t, value: $0.v) }
+                let hrvPoints = nightHRVPoints.isEmpty
+                    ? (s.hrv.map { Self.hrvPoints($0, dayStart: s.dayStart) } ?? [])
+                    : nightHRVPoints
+                let hrvSub = nightHRVPoints.isEmpty
+                    ? (hrvVals.isEmpty ? nil : "最高 \(hrvVals.max()!) ms")
+                    : "夜间巡测 \(nightHRVPoints.count) 次 · 均值 \(avgText(nightHRVPoints.map(\.value))) ms"
                 tile(.hrv,
-                     value: avgText(hrvVals.map { Double($0) }),
+                     value: avgText(hrvPoints.map(\.value)),
                      unit: "ms",
-                     sub: hrvVals.isEmpty ? nil : "最高 \(hrvVals.max()!) ms",
-                     points: s.hrv.map { Self.hrvPoints($0, dayStart: s.dayStart) } ?? [])
+                     sub: hrvSub,
+                     points: hrvPoints)
 
                 // 睡眠心率
                 tile(.sleepHR,
