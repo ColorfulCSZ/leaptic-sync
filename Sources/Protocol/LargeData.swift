@@ -231,8 +231,9 @@ final class SerialFrameCollector {
 //   请求 payload=[daysBack]（真机实测设备忽略参数，回全部存量天块）。
 // action 37 体温历史（LargeDataHandler.x0）：帧[6]=dayIndex 帧[7]=interval 分钟，
 //   帧[8..] 每槽 1 字节，0=无数据，值=(b+200)/10 ℃；48 槽 = 30 分钟一格。
-//   请求 payload=[daysBack]（真机实测设备忽略参数，只回当天）。
-// 真机另测：间隔格式 action 95 无应答、119 回 7B 空短帧（当前固件数据只存 legacy 格式）。
+//   请求 payload=[daysBack]（真机实测设备忽略参数，可能连发多天）。
+// 原生主路径是 action119（见 IntervalTemperatureParser），payload=[dayIndex, packetIndex]；
+// 早期用 action119 + [0x03] 探测到 7B 空帧，是因为 payload 不符合原生分页格式。
 enum LegacyHistoryParser {
     /// 42 血氧整帧 → [(dayIndex, 24 个小时槽值)]（取奇数列；0 = 无数据）
     static func parseBloodOxygen(_ frame: Data) -> [(dayIndex: Int, values: [Int])] {
@@ -262,5 +263,27 @@ enum LegacyHistoryParser {
         let interval = max(1, Int(b[7]))
         let slots = b[8...].map { $0 == 0 ? 0.0 : (Double($0) + 200) / 10 }
         return (dayIndex, interval, slots)
+    }
+}
+
+/// action119 间隔体温（原生 App 主路径）：
+/// 请求 payload=[dayIndex, packetIndex]；响应 [6]=dayIndex [7]=interval [8]=packetCount [9]=packetIndex，
+/// [10..] 每 2 字节 LE 原始值 /100 = ℃；packetCount=0 表示该天无数据。
+enum IntervalTemperatureParser {
+    static func parse(_ frame: Data) -> (dayIndex: Int, interval: Int, packetCount: Int, packetIndex: Int, values: [Double])? {
+        let b = [UInt8](frame)
+        guard b.count >= 10, b[1] == 119 else { return nil }
+        let dayIndex = Int(b[6])
+        let interval = max(1, Int(b[7]))
+        let packetCount = Int(b[8])
+        let packetIndex = Int(b[9])
+        var values: [Double] = []
+        var i = 10
+        while i + 1 < b.count {
+            let raw = Int(b[i]) | (Int(b[i + 1]) << 8)
+            values.append(Double(raw) / 100.0)
+            i += 2
+        }
+        return (dayIndex, interval, packetCount, packetIndex, values)
     }
 }

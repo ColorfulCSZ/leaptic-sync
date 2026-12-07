@@ -192,7 +192,7 @@ final class SyncEngine: ObservableObject {
                 sleepByWakeDay = await fetchSleepBigData(daysBack: max(1, days))
                 phase = .syncing("同步血氧/体温…")
                 spo2ByDay = await fetchLegacySpo2()
-                tempByDay = await fetchLegacyTemperature()
+                tempByDay = await fetchTemperature()
             }
 
             // 6. 按天补拉
@@ -888,7 +888,61 @@ final class SyncEngine: ObservableObject {
         return out
     }
 
-    /// 体温历史（action 37）→ [dayOffset: 30 分钟级体温序列]
+    /// 体温同步：优先 action119（原生 App 主路径，按天分页），无数据回退 action37 legacy。
+    private func fetchTemperature() async -> [Int: [TimedValue]] {
+        let interval = await fetchIntervalTemperature()
+        if !interval.isEmpty { return interval }
+        return await fetchLegacyTemperature()
+    }
+
+    /// action119 间隔体温：原生 LargeDataHandler.c1/G 主路径。
+    /// 请求 payload=[dayIndex, packetIndex]；响应 packetCount=0 表示无数据，
+    /// packetIndex < packetCount-1 时继续要下一包；值 = 2B LE / 100 ℃。
+    private func fetchIntervalTemperature() async -> [Int: [TimedValue]] {
+        var out: [Int: [TimedValue]] = [:]
+        let days = min(max(1, store.backfillDays), 7)
+        for day in 0..<days {
+            var packetIndex = 0
+            var rawValues: [Double] = []
+            var interval = 30
+            var sawFrame = false
+            var guardCount = 0
+            while packetIndex < 32 {
+                let payload = Data([UInt8(day), UInt8(packetIndex)])
+                let frames = await serialRequest(
+                    action: 119,
+                    payload: payload,
+                    quietSeconds: 1.0,
+                    timeout: 5,
+                    attempts: 1
+                )
+                // 完全无帧：day0 判定设备不走 action119，立即回退 legacy，避免 7 天都等超时
+                guard let frames = frames else {
+                    if day == 0 { return [:] }
+                    break
+                }
+                // 7B 空短帧是合法“当天无数据”，继续下一天
+                guard let frame = frames.first(where: { $0.count >= 10 && $0[1] == 119 }),
+                      let parsed = IntervalTemperatureParser.parse(frame) else { break }
+                sawFrame = true
+                interval = parsed.interval
+                rawValues.append(contentsOf: parsed.values)
+                if parsed.packetCount == 0 || parsed.packetIndex >= parsed.packetCount - 1 { break }
+                packetIndex = parsed.packetIndex + 1
+                guardCount += 1
+                if guardCount > 16 { break }
+            }
+            guard sawFrame else { continue }
+            let tvs = rawValues.enumerated().compactMap { i, v -> TimedValue? in
+                guard v > 0, v < 50 else { return nil }
+                return TimedValue(minute: i * interval, value: v)
+            }
+            if !tvs.isEmpty { out[day] = tvs }
+        }
+        return out
+    }
+
+    /// 体温历史（action 37 legacy fallback）→ [dayOffset: 30 分钟级体温序列]
     private func fetchLegacyTemperature() async -> [Int: [TimedValue]] {
         guard let frames = await legacyRequest(action: 37), !frames.isEmpty else {
             legacyWarning = "体温同步失败：大数据串口未就绪或戒指未返回历史帧，请贴近戒指后点「完整同步」重试"
@@ -909,31 +963,44 @@ final class SyncEngine: ObservableObject {
         return out
     }
 
-    /// 串口一次性请求（单股流）：发帧后收齐该 action 的整帧或超时。
-    /// 真机实测设备忽略请求参数，回全部存量数据（§5.7）；
-    /// 且体温/血氧均为一天一帧连发（实测体温 4 天 = 4 帧连发），
-    /// 用静默收尾模式等齐所有兄弟帧，只拿首帧会丢掉其余天
-    private func legacyRequest(action: UInt8, timeout: TimeInterval = 15) async -> [Data]? {
+    /// 通用串口历史请求：发帧后按静默收尾收集整帧；可选多次重试。
+    private func serialRequest(action: UInt8,
+                               payload: Data,
+                               quietSeconds: Double = 2.5,
+                               timeout: TimeInterval = 15,
+                               attempts: Int = 1) async -> [Data]? {
         // 大数据串口特征通常晚于命令特征；最多等 10 秒，避免刚连上就静默放弃体温/血氧。
         for _ in 0..<50 where !ble.isSerialReady {
             try? await Task.sleep(nanoseconds: 200_000_000)
         }
         guard ble.isReady, ble.isSerialReady else { return nil }
-        // 刚连上时戒指可能还没准备好历史流；首轮空结果时隔 1 秒重发一次。
-        for _ in 0..<2 {
+        for attempt in 0..<attempts {
             let collector = SerialFrameCollector(
                 expectedActions: [Int(action)],
                 completeOnExpected: false,
-                quietSeconds: 2.5
+                quietSeconds: quietSeconds
             )
             ble.onSerialNotification = { data in collector.feed(data) }
-            ble.sendSerial(LargeDataCodec.encodeFrame(action: action, payload: Data([0x03])))
+            ble.sendSerial(LargeDataCodec.encodeFrame(action: action, payload: payload))
             let frames = await collector.wait(timeout: timeout)
             ble.onSerialNotification = nil
             if !frames.isEmpty { return frames }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if attempt < attempts - 1 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
         }
         return nil
+    }
+
+    /// legacy 历史请求：action37/42 固定 payload=[daysBack=3]，必要时重试一次。
+    private func legacyRequest(action: UInt8, timeout: TimeInterval = 15) async -> [Data]? {
+        await serialRequest(
+            action: action,
+            payload: Data([0x03]),
+            quietSeconds: 2.5,
+            timeout: timeout,
+            attempts: 2
+        )
     }
 
     /// 天块 → 睡眠块序列：起始 = 当日 0 点 + 入睡分钟，逐段顺推；醒来 <= 入睡 表示跨午夜
