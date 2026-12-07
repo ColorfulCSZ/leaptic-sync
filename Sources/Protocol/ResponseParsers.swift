@@ -295,6 +295,27 @@ struct BatteryParser: ResponseParser {
     }
 }
 
+// MARK: - 功能支持（opcode 60，对应 DeviceSupportFunctionRsp）
+// 单包响应；CommandClient 已剥掉 opcode，payload[0] = Java bArr[1]。
+// supportIntervalTemperature = Java bArr[7] & 0x80 → payload[6] & 0x80。
+struct FunctionSupportParser: ResponseParser {
+    private(set) var supportsIntervalTemperature = false
+    private(set) var supportsSkinTemperature = false
+    private(set) var raw: [UInt8] = []
+
+    mutating func feed(_ packet: Data) -> Bool {
+        let b = Array(packet)
+        raw = b
+        if b.count >= 7 {
+            supportsIntervalTemperature = (b[6] & 0x80) != 0
+        }
+        if b.count >= 3 {
+            supportsSkinTemperature = (b[2] & 0x01) != 0
+        }
+        return true
+    }
+}
+
 // MARK: - 闹钟（opcode 36，对应 ReadAlarmRsp）
 // 单包响应：[0]=索引 [1]=开关 [2]=时(BCD) [3]=分(BCD) [4..10]=7 个星期开关字节
 // weekMask bit i = [4+i]（AlarmEntity.enableTheWeek 索引；bit0=周一待真机核对）

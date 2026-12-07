@@ -888,8 +888,15 @@ final class SyncEngine: ObservableObject {
         return out
     }
 
-    /// 体温同步：优先 action119（原生 App 主路径，按天分页），无数据回退 action37 legacy。
+    /// 体温同步：先查功能支持位；支持 action119 时走原生主路径，否则直接走 action37 legacy。
     private func fetchTemperature() async -> [Int: [TimedValue]] {
+        let support = try? await commands.execute(
+            .functionSupport,
+            timeout: 5
+        ) { FunctionSupportParser() }
+        if let support = support, !support.supportsIntervalTemperature {
+            return await fetchLegacyTemperature()
+        }
         let interval = await fetchIntervalTemperature()
         if !interval.isEmpty { return interval }
         return await fetchLegacyTemperature()
