@@ -115,6 +115,15 @@ struct HealthView: View {
             .buttonStyle(.borderedProminent)
             .disabled(engine.isSyncing || engine.hrvMeasuring)
 
+            Button {
+                Task { await engine.refreshTemperatureOnly() }
+            } label: {
+                Label("仅重拉体温", systemImage: "thermometer")
+                    .font(.caption)
+            }
+            .buttonStyle(.bordered)
+            .disabled(engine.isSyncing || engine.hrvMeasuring)
+
             switch engine.phase {
             case .syncing(let msg):
                 Text(msg).font(.caption).foregroundColor(.secondary)

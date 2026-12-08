@@ -321,6 +321,59 @@ final class SyncEngine: ObservableObject {
         }
     }
 
+    /// 独立重拉体温：不依赖完整同步节流，直接读串口并覆盖本地体温字段。
+    func refreshTemperatureOnly() async {
+        guard !commandBusy else {
+            actionMessage = "有命令正在执行，稍后再试"
+            return
+        }
+        guard ble.isReady else {
+            actionMessage = "戒指未连接，无法重拉体温"
+            return
+        }
+        commandBusy = true
+        isSyncing = true
+        legacyWarning = nil
+        phase = .syncing("重拉体温…")
+        defer {
+            commandBusy = false
+            isSyncing = false
+            phase = .done
+        }
+        let byDay = await fetchTemperature()
+        guard !byDay.isEmpty else {
+            actionMessage = legacyWarning ?? "体温重拉失败：戒指未返回历史帧"
+            return
+        }
+        var all = records
+        var total = 0
+        for d in 0..<7 {
+            guard let values = byDay[d], !values.isEmpty else { continue }
+            total += values.count
+            let dayStart = DeviceTime.localMidnight(dayOffset: d)
+            let key = DaySummary.dateFormatter.string(from: dayStart)
+            if let i = all.firstIndex(where: { $0.wellnessDate == key }) {
+                all[i].temperature = values
+            } else {
+                all.append(DaySummary(
+                    dayOffset: d,
+                    dayStart: dayStart,
+                    heartRate: nil,
+                    hrv: nil,
+                    sleepBlocks: [],
+                    battery: nil,
+                    steps: nil,
+                    stepSlots: nil,
+                    spo2: [],
+                    pressure: [],
+                    temperature: values
+                ))
+            }
+        }
+        records = recordStore.upsert(all)
+        actionMessage = "体温已重拉：\(byDay.count) 天，共 \(total) 点"
+    }
+
     // MARK: - 设置下发 / 找设备
 
     /// 手动把设置页的监测开关下发到戒指（同步流程内也会自动应用）
@@ -888,18 +941,15 @@ final class SyncEngine: ObservableObject {
         return out
     }
 
-    /// 体温同步：先查功能支持位；支持 action119 时走原生主路径，否则直接走 action37 legacy。
+    /// 体温同步：真机验证本机 action119 全空、action37 有 4 天数据，故以 legacy 为主，
+    /// action119 仅作为其他固件的兼容回退。
     private func fetchTemperature() async -> [Int: [TimedValue]] {
-        let support = try? await commands.execute(
-            .functionSupport,
-            timeout: 5
-        ) { FunctionSupportParser() }
-        if let support = support, !support.supportsIntervalTemperature {
-            return await fetchLegacyTemperature()
-        }
+        let legacy = await fetchLegacyTemperature()
+        if !legacy.isEmpty { return legacy }
         let interval = await fetchIntervalTemperature()
         if !interval.isEmpty { return interval }
-        return await fetchLegacyTemperature()
+        legacyWarning = "体温同步失败：戒指未返回 action37/action119 历史帧，请贴近戒指后重试"
+        return [:]
     }
 
     /// action119 间隔体温：原生 LargeDataHandler.c1/G 主路径。
@@ -951,10 +1001,7 @@ final class SyncEngine: ObservableObject {
 
     /// 体温历史（action 37 legacy fallback）→ [dayOffset: 30 分钟级体温序列]
     private func fetchLegacyTemperature() async -> [Int: [TimedValue]] {
-        guard let frames = await legacyRequest(action: 37), !frames.isEmpty else {
-            legacyWarning = "体温同步失败：大数据串口未就绪或戒指未返回历史帧，请贴近戒指后点「完整同步」重试"
-            return [:]
-        }
+        guard let frames = await legacyRequest(action: 37), !frames.isEmpty else { return [:] }
         var out: [Int: [TimedValue]] = [:]
         for frame in frames {
             let bytes = [UInt8](frame)
