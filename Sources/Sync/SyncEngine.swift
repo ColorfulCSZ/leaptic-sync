@@ -373,7 +373,8 @@ final class SyncEngine: ObservableObject {
             }
         }
         records = recordStore.upsert(all)
-        actionMessage = "体温已重拉：\(byDay.count) 天，共 \(total) 点"
+        let todayCount = byDay[0]?.count ?? 0
+        actionMessage = "体温已重拉：\(byDay.count) 天，共 \(total) 点，今日 \(todayCount) 点"
     }
 
     // MARK: - 设置下发 / 找设备
@@ -1065,10 +1066,10 @@ final class SyncEngine: ObservableObject {
     /// 体温历史（action 37 legacy fallback）→ [dayOffset: 30 分钟级体温序列]
     private func fetchLegacyTemperature() async -> [Int: [TimedValue]] {
         // 真机体温按 dayIndex=3→2→1→0 顺序连发，当天帧最后到达；
-        // 必须等 day0 帧或足够长的静默窗口，否则会只拿到历史天、漏掉今天。
+        // 不按静默收尾，必须等 day0 帧或 30 秒整体超时，否则只会拿到历史天。
         guard let frames = await legacyRequest(
             action: 37,
-            timeout: 25,
+            timeout: 30,
             quietSeconds: 8,
             stopWhenDayZero: true
         ), !frames.isEmpty else { return [:] }
@@ -1099,26 +1100,30 @@ final class SyncEngine: ObservableObject {
             try? await Task.sleep(nanoseconds: 200_000_000)
         }
         guard ble.isReady, ble.isSerialReady else { return nil }
+        var bestFrames: [Data] = []
         for attempt in 0..<attempts {
             let collector = SerialFrameCollector(
                 expectedActions: [Int(action)],
                 completeOnExpected: false,
                 quietSeconds: quietSeconds,
-                stopWhen: stopWhenDayZero ? { frame in
-                    let b = [UInt8](frame)
-                    return b.count > 6 && b[1] == 37 && b[6] == 0
-                } : nil
+                stopWhen: stopWhenDayZero ? { LegacyHistoryParser.isTemperatureDayZero($0) } : nil
             )
             ble.onSerialNotification = { data in collector.feed(data) }
             ble.sendSerial(LargeDataCodec.encodeFrame(action: action, payload: payload))
             let frames = await collector.wait(timeout: timeout)
             ble.onSerialNotification = nil
-            if !frames.isEmpty { return frames }
+            if !frames.isEmpty {
+                // 体温请求必须拿到 day0 才算成功；否则保留本轮结果，再试一次。
+                if !stopWhenDayZero || frames.contains(where: { LegacyHistoryParser.isTemperatureDayZero($0) }) {
+                    return frames
+                }
+                if frames.count > bestFrames.count { bestFrames = frames }
+            }
             if attempt < attempts - 1 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
-        return nil
+        return bestFrames.isEmpty ? nil : bestFrames
     }
 
     /// legacy 历史请求：action37/42 固定 payload=[daysBack=3]，必要时重试一次。

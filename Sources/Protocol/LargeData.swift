@@ -186,7 +186,9 @@ final class SerialFrameCollector {
             cont = continuation
             continuation = nil
         }
-        if !finished, !snapshot.isEmpty, let quiet = quietSeconds {
+        // 指定 stopWhen 的请求（action37）只认目标帧或整体超时，绝不被静默提前收尾：
+        // 当天帧是最后到达的，静默窗口一旦短于帧间隔就会漏掉今天。
+        if !finished, !snapshot.isEmpty, let quiet = quietSeconds, stopWhen == nil {
             quietTask?.cancel()
             quietTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(quiet * 1_000_000_000))
@@ -270,6 +272,12 @@ enum LegacyHistoryParser {
         let interval = max(1, Int(b[7]))
         let slots = b[8...].map { $0 == 0 ? 0.0 : (Double($0) + 200) / 10 }
         return (dayIndex, interval, slots)
+    }
+
+    /// action37 当天帧判定。真机按 dayIndex 3→2→1→0 连发，当天帧最后到达。
+    static func isTemperatureDayZero(_ frame: Data) -> Bool {
+        let b = [UInt8](frame)
+        return b.count > 6 && b[1] == 37 && b[6] == 0
     }
 }
 
