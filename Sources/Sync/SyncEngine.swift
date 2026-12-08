@@ -68,6 +68,7 @@ final class SyncEngine: ObservableObject {
                 if s != .ready {
                     self.measuring = false
                     self.realTimeHR = nil
+                    self.stopManualTemperature(sendStop: false)
                 }
                 // 连接就绪后自动同步一次（同样节流，避免反复触发）
                 if s == .ready { self.autoSync() }
@@ -535,7 +536,7 @@ final class SyncEngine: ObservableObject {
     private var measuring = false
 
     func startRealTimeHR() {
-        guard ble.isReady, !commandBusy, !hrvMeasuring, !measuring else { return }
+        guard ble.isReady, !commandBusy, !hrvMeasuring, !measuring, !tempMeasuring else { return }
         measuring = true
         realTimeHR = nil
         ble.onNotification = { [weak self] data in
@@ -556,6 +557,67 @@ final class SyncEngine: ObservableObject {
         realTimeHR = nil
         if ble.isReady {
             ble.send(FrameCodec.encodeRequest(opcode: .realTimeHeartRate, payload: [0]))
+        }
+    }
+
+    // MARK: - 手动体温测量（opcode 105/106，type 11；原生 manualMeasureTemperature）
+    // 开始 [11,0x25] → 戒指约 30 秒后回报 [11][0][原始偏移]；
+    // 原始偏移 + 200 = 0.1℃（例：162 → 36.2℃）。测量期间独占通知通道，与同步/HRV/实时心率互斥。
+
+    @Published var realTimeTemp: Double?
+    @Published var tempMeasuring = false
+    @Published var tempSessionEndsAt: Date?
+    @Published var tempLastResult: String?
+    private var tempStopTask: Task<Void, Never>?
+
+    func startManualTemperature() {
+        guard ble.isReady, !commandBusy, !hrvMeasuring, !measuring, !tempMeasuring else { return }
+        tempMeasuring = true
+        realTimeTemp = nil
+        tempLastResult = nil
+        tempSessionEndsAt = Date().addingTimeInterval(30)
+        commandBusy = true
+        ble.onNotification = { [weak self] data in
+            guard let self, data.count == 16 else { return }
+            let opcode = data[0] & 0x7F
+            guard opcode == 105 || opcode == 106 else { return }
+            let payload = [UInt8](data[1...14])
+            guard let parsed = FrameCodec.parseManualTemperatureFrame(payload),
+                  parsed.status == 0, let value = parsed.temperature else { return }
+            Task { @MainActor in
+                self.realTimeTemp = value
+                self.tempLastResult = String(format: "测量完成：%.1f℃", value)
+                self.stopManualTemperature(sendStop: true)
+            }
+        }
+        ble.send(FrameCodec.encodeRequest(
+            opcode: .startHeartRate,
+            payload: FrameCodec.startManualTemperaturePayload()
+        ))
+        tempStopTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.tempMeasuring else { return }
+                self.tempLastResult = "测量超时，未收到体温结果；请确认戒指已佩戴后重试"
+                self.stopManualTemperature(sendStop: true)
+            }
+        }
+    }
+
+    func stopManualTemperature(sendStop: Bool = true) {
+        guard tempMeasuring else { return }
+        tempMeasuring = false
+        tempSessionEndsAt = nil
+        tempStopTask?.cancel()
+        tempStopTask = nil
+        ble.onNotification = nil
+        commandBusy = false
+        if sendStop, ble.isReady {
+            ble.send(FrameCodec.encodeRequest(
+                opcode: .stopHeartRate,
+                payload: FrameCodec.stopManualTemperaturePayload()
+            ))
         }
     }
 
@@ -605,7 +667,7 @@ final class SyncEngine: ObservableObject {
     /// ~54s 算出最终 HRV（[2..3]，通常只报 1 次）后自行停止推流；80s 只是上限。
     /// 会话结束条件：报值后静默 5s / 流静默 10s / 到上限。
     func startHRVMeasure(nightMode: Bool = false) {
-        guard ble.isReady, !commandBusy, !hrvMeasuring, !measuring else { return }
+        guard ble.isReady, !commandBusy, !hrvMeasuring, !measuring, !tempMeasuring else { return }
         hrvMeasuring = true
         hrvNightMode = nightMode
         hrvSessionIsNight = nightMode
@@ -1001,7 +1063,14 @@ final class SyncEngine: ObservableObject {
 
     /// 体温历史（action 37 legacy fallback）→ [dayOffset: 30 分钟级体温序列]
     private func fetchLegacyTemperature() async -> [Int: [TimedValue]] {
-        guard let frames = await legacyRequest(action: 37), !frames.isEmpty else { return [:] }
+        // 真机体温按 dayIndex=3→2→1→0 顺序连发，当天帧最后到达；
+        // 必须等 day0 帧或足够长的静默窗口，否则会只拿到历史天、漏掉今天。
+        guard let frames = await legacyRequest(
+            action: 37,
+            timeout: 25,
+            quietSeconds: 8,
+            stopWhenDayZero: true
+        ), !frames.isEmpty else { return [:] }
         var out: [Int: [TimedValue]] = [:]
         for frame in frames {
             let bytes = [UInt8](frame)
@@ -1022,7 +1091,8 @@ final class SyncEngine: ObservableObject {
                                payload: Data,
                                quietSeconds: Double = 2.5,
                                timeout: TimeInterval = 15,
-                               attempts: Int = 1) async -> [Data]? {
+                               attempts: Int = 1,
+                               stopWhenDayZero: Bool = false) async -> [Data]? {
         // 大数据串口特征通常晚于命令特征；最多等 10 秒，避免刚连上就静默放弃体温/血氧。
         for _ in 0..<50 where !ble.isSerialReady {
             try? await Task.sleep(nanoseconds: 200_000_000)
@@ -1032,7 +1102,11 @@ final class SyncEngine: ObservableObject {
             let collector = SerialFrameCollector(
                 expectedActions: [Int(action)],
                 completeOnExpected: false,
-                quietSeconds: quietSeconds
+                quietSeconds: quietSeconds,
+                stopWhen: stopWhenDayZero ? { frame in
+                    let b = [UInt8](frame)
+                    return b.count > 6 && b[1] == 37 && b[6] == 0
+                } : nil
             )
             ble.onSerialNotification = { data in collector.feed(data) }
             ble.sendSerial(LargeDataCodec.encodeFrame(action: action, payload: payload))
@@ -1047,13 +1121,18 @@ final class SyncEngine: ObservableObject {
     }
 
     /// legacy 历史请求：action37/42 固定 payload=[daysBack=3]，必要时重试一次。
-    private func legacyRequest(action: UInt8, timeout: TimeInterval = 15) async -> [Data]? {
+    /// 体温(action37)可延长静默并要求 day0 帧，血氧(action42)保持原参数。
+    private func legacyRequest(action: UInt8,
+                               timeout: TimeInterval = 15,
+                               quietSeconds: Double = 2.5,
+                               stopWhenDayZero: Bool = false) async -> [Data]? {
         await serialRequest(
             action: action,
             payload: Data([0x03]),
-            quietSeconds: 2.5,
+            quietSeconds: quietSeconds,
             timeout: timeout,
-            attempts: 2
+            attempts: 2,
+            stopWhenDayZero: stopWhenDayZero
         )
     }
 

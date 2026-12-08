@@ -148,6 +148,9 @@ final class SerialFrameCollector {
     private let expectedActions: Set<Int>
     private let completeOnExpected: Bool
     private let quietSeconds: Double?
+    /// 额外完成条件：例如 action37 必须等到 dayIndex=0（当天）帧到达才能收尾，
+    /// 否则设备最后才发的当天帧会被 2.5 秒静默判定漏掉。
+    private let stopWhen: ((Data) -> Bool)?
     private let lock = NSLock()
     private var reasm = LargeDataReassembler()
     private var frames: [Data] = []
@@ -157,21 +160,25 @@ final class SerialFrameCollector {
 
     init(expectedActions: Set<Int> = [39, 62],
          completeOnExpected: Bool = true,
-         quietSeconds: Double? = nil) {
+         quietSeconds: Double? = nil,
+         stopWhen: ((Data) -> Bool)? = nil) {
         self.expectedActions = expectedActions
         self.completeOnExpected = completeOnExpected
         self.quietSeconds = quietSeconds
+        self.stopWhen = stopWhen
     }
 
     /// 由 BLE 串口通知回调调用
     func feed(_ chunk: Data) {
         lock.lock()
-        frames.append(contentsOf: reasm.feed(chunk))
+        let newFrames = reasm.feed(chunk)
+        frames.append(contentsOf: newFrames)
         let actions = Set(frames.compactMap { frame -> Int? in
             guard frame.count > 1 else { return nil }
             return Int(frame[frame.index(frame.startIndex, offsetBy: 1)])
         })
-        let complete = completeOnExpected && actions.isSuperset(of: expectedActions)
+        let complete = (completeOnExpected && actions.isSuperset(of: expectedActions))
+            || newFrames.contains(where: { stopWhen?($0) == true })
         let snapshot = frames
         var cont: CheckedContinuation<[Data], Never>?
         if complete, !finished {

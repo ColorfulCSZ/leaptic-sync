@@ -122,6 +122,30 @@ enum FrameCodec {
         return (value, rr, payload[1])
     }
 
+    // MARK: 手动体温测量（opcode 105/106，type 11）
+    // 原生 StartHeartRateReq.getSimpleReq(TYPE_BODY_TEMPERATURE=11)：
+    // 第二字节 = decimalToBCD(25) = 0x25（原生固定值；30s 兜底由调用方控制）；
+    // 结束发 stopTemperatureCheck()=[11,0,0]。
+    // 结果帧 payload = [11][状态][原始偏移]…，状态=0 时体温℃ = (payload[2] + 200) / 10。
+    static func startManualTemperaturePayload() -> [UInt8] {
+        [11, 0x25]
+    }
+
+    static func stopManualTemperaturePayload() -> [UInt8] {
+        [11, 0, 0]
+    }
+
+    static func parseManualTemperatureFrame(_ payload: [UInt8]) -> (status: UInt8, temperature: Double?)? {
+        guard payload.count >= 3, payload[0] == 11 else { return nil }
+        let status = payload[1]
+        guard status == 0 else { return (status, nil) }
+        let raw = Int(payload[2])
+        guard raw > 0 else { return (status, nil) }
+        let tenths = raw + 200
+        guard (201...455).contains(tenths) else { return (status, nil) }
+        return (status, Double(tenths) / 10.0)
+    }
+
     // MARK: 监测设置（均为 MixtureReq：[子命令][参数…]，ACK 应答）
 
     /// 心率监测设置（opcode 22，HeartRateSettingReq）：

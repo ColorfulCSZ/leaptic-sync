@@ -32,11 +32,19 @@ struct HealthView: View {
             .navigationTitle("健康")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    NavigationLink {
-                        RealTimeHRView()
-                    } label: {
-                        Image(systemName: "heart.pulse")
-                            .font(.body.weight(.semibold))
+                    HStack(spacing: 12) {
+                        NavigationLink {
+                            RealTimeHRView()
+                        } label: {
+                            Image(systemName: "heart.pulse")
+                                .font(.body.weight(.semibold))
+                        }
+                        NavigationLink {
+                            RealTimeTempView()
+                        } label: {
+                            Image(systemName: "thermometer")
+                                .font(.body.weight(.semibold))
+                        }
                     }
                 }
             }
