@@ -21,6 +21,7 @@ struct DeviceView: View {
     // Intervals.icu
     @AppStorage(LocalStore.Key.apiKey.rawValue) private var apiKey = ""
     @AppStorage(LocalStore.Key.athleteId.rawValue) private var athleteId = "0"
+    @AppStorage(LocalStore.Key.intervalsAutoSyncEnabled.rawValue) private var intervalsAutoSyncEnabled = true
     @AppStorage(LocalStore.Key.backfillDays.rawValue) private var backfillDays = 7
     @AppStorage(LocalStore.Key.autoSyncMinutes.rawValue) private var autoSyncMinutes = 10
 
@@ -213,6 +214,8 @@ struct DeviceView: View {
                 }
 
                 Section("Intervals.icu") {
+                    Toggle("自动上传到 Intervals.icu", isOn: $intervalsAutoSyncEnabled)
+
                     SecureField("API key（Settings → Developer Settings 生成）", text: $apiKey)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -234,6 +237,10 @@ struct DeviceView: View {
                     if let r = testResult {
                         Text(r).font(.footnote).foregroundColor(.secondary)
                     }
+
+                    Text("关闭开关后，同步仍会更新本地数据和 Apple 健康，只停止上传 Intervals.icu。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
                 }
 
                 Section("同步") {

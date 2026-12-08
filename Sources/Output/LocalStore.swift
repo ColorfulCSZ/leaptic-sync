@@ -5,6 +5,7 @@ struct LocalStore {
     enum Key: String {
         case apiKey = "intervals.apiKey"
         case athleteId = "intervals.athleteId"
+        case intervalsAutoSyncEnabled = "intervals.autoSyncEnabled"
         case backfillDays = "sync.backfillDays"
         case lastSyncDate = "sync.lastSyncDate"
         case lastFullSyncDate = "sync.lastFullSyncDate"
@@ -56,6 +57,12 @@ struct LocalStore {
     var athleteId: String {
         get { defaults.string(forKey: Key.athleteId.rawValue) ?? "0" }
         set { defaults.set(newValue, forKey: Key.athleteId.rawValue) }
+    }
+
+    /// Intervals.icu 自动上传开关：关闭后同步仍会写本地和 Apple 健康，只跳过 Intervals 上传。
+    var intervalsAutoSyncEnabled: Bool {
+        get { boolValue(.intervalsAutoSyncEnabled, default: true) }
+        set { defaults.set(newValue, forKey: Key.intervalsAutoSyncEnabled.rawValue) }
     }
 
     /// 补拉天数（默认 7 天，协议最多支持睡眠 30 天）

@@ -286,7 +286,8 @@ final class SyncEngine: ObservableObject {
 
             var ivFailed = 0
             let key = store.apiKey
-            if !key.isEmpty {
+            // 设置页可关闭 Intervals 自动上传；关闭时本地与 Apple 健康仍照常写入。
+            if store.intervalsAutoSyncEnabled && !key.isEmpty {
                 phase = .syncing("上传 Intervals.icu…")
                 let client = IntervalsClient(apiKey: key, athleteId: store.athleteId)
                 // 上传合并后的记录（快拉的空睡眠字段已由 RecordStore.merge 保留旧值，
